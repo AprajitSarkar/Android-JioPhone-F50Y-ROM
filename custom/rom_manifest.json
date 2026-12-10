@@ -1,0 +1,33 @@
+{
+  "bloat_removed": [
+    "diagnostics.jio.com",
+    "jioads.jio.com",
+    "jiocinema.jio.com",
+    "jiods.jio.com",
+    "jiogames.jio.com",
+    "jiohelpline.jio.com",
+    "jiomessages.rjil.com",
+    "jiomessaging.jio.com",
+    "jiomusic.jio.com",
+    "jiopay.jio.com",
+    "jioservice.jio.com",
+    "jiotv.jio.com",
+    "jiovideocall.jio.com",
+    "jioxpressnews.jio.com",
+    "myjio.jio.com"
+  ],
+  "unlocker_entry": {
+    "origin": "app://f50y.unlocker.local",
+    "installOrigin": "app://f50y.unlocker.local",
+    "receipt": null,
+    "installTime": 1733820000000,
+    "updateTime": 1733820000000,
+    "manifestURL": "app://f50y.unlocker.local/manifest.webapp",
+    "removable": false,
+    "localId": 53,
+    "appStatus": 3,
+    "manifestHash": "7b965ff74f6eea326ea77b44299207e1",
+    "packageHash": "f81583147303dd31e5888da61f91b66e"
+  },
+  "overlay_files": 11
+}
