@@ -79,4 +79,4 @@ Measured directly on live hardware (`F50Y`) and stock firmware dumps:
 
 ## Disclaimer
 
-For educational and device-ownership research on your own hardware. Flashing partitions carries risk if power/USB drops or incompatible firmware is used — always verify SHA-256 readbacks and keep clean backups of `modemst1`, `modemst2`, `fsg`, `persist`, and `aboot`.
+For educational and device-ownership research on your own hardware. Flashing partitions carries risk if power/USB drops or incompatible firmware is used always verify SHA-256 readbacks and keep clean backups of `modemst1`, `modemst2`, `fsg`, `persist`, and `aboot`.
