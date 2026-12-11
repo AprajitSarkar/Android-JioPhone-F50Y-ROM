@@ -51,7 +51,7 @@ Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`,
   - **`#` Key (`523`):** Short = `#` / T9 mode (`abc` / `ABC` / `123`) | **Hold `>= 550ms` = Toggle D-Pad Mouse Cursor Mode** (D-Pad glides cursor @ 60Hz, Center OK = Left Click, `*` = Scroll Up, `#` = Scroll Down)
 - **Built-in Keypad Apps (`tools/f50y_android_apps.py` & `tools/f50y_convx_app.py`):**
   - `F50YLauncher.apk` (`com.f50y.launcher` v4): Borderless `240x320` Home Screen with live **Clock + Seconds**, **Now Playing controls (`<< Prev | Play/Pause | Next >>`)** directly below the clock, separated **`MenuActivity`** borderless 3x4 app grid, D-pad **`RecentsActivity`** task manager, and built-in **QVGA Dialpad (`DialpadActivity`)** with live contact search.
-  - `ConvxMusic.apk` (`com.convx.music` v2): Lightweight YouTube Music streamer & offline MP3 player (`160k AAC` background playback with loopback proxy), featuring clean Queue/Up-Next info (no lyrics clutter) and a dedicated **`2.Search`** tab (auto-focuses T9 search input, press **OK** to search or **Down** for Quick Picks, plus quick **Search** header button from Home).
+  - `ConvxMusic.apk` (`com.convx.music` v2.1): Lightweight YouTube Music streamer & offline MP3 player (`160k AAC` background playback with loopback proxy), featuring clean Queue/Up-Next info (no lyrics clutter), **unlimited Radio Up-Next auto-loading (`youtubei/v1/next`) & infinite Search/Home pagination**, and an auto-focused **`2.Search`** tab (press **OK** to search or **Down** for Quick Picks, plus quick **Search** header button).
   - `F50YKeyIME.apk` (`com.f50y.ime` v2): Multi-tap `abc` / `ABC` / `123` hardware keypad IME.
 - **Bundled / Optional Apps:**
   - **Camera & Gallery:** CM13 `Snap` (`org.cyanogenmod.snap`) + `Gallery2`

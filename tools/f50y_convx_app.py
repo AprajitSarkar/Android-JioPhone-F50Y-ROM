@@ -19,8 +19,8 @@ CONVX_ICON = os.path.join(ROOT_DIR, "custom", "assets", "convx_ic_launcher.png")
 CONVX_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.convx.music"
-    android:versionCode="2"
-    android:versionName="2.0-f50y">
+    android:versionCode="3"
+    android:versionName="2.1-f50y">
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="23" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -98,7 +98,15 @@ public final class ConvxInnertube {
         "com.google.ios.youtube/21.03.1 (iPhone16,2; U; CPU iOS 18_3 like Mac OS X)";
 
     private static final String SONG_PARAMS = "EgWKAQIIAWoMEAMQBBAJEAoQBRAV";
+    public static final String[] HOME_DISCOVERY_QUERIES = {
+        "Trending Hindi Songs", "Latest Bollywood Hits", "Global Pop Hits", "Lo-Fi Chill Beats", "Punjabi Hit Songs"
+    };
     private static volatile String cachedVisitorData = null;
+
+    public static class PageResult {
+        public final List<Track> tracks = new ArrayList<>();
+        public String continuation = null;
+    }
 
     public static class Track {
         public String id;
@@ -306,37 +314,166 @@ public final class ConvxInnertube {
         return first.isEmpty() ? "YouTube Music" : first;
     }
 
+    private static int parseDurationSec(String lenText) {
+        if (lenText == null || lenText.isEmpty()) return 0;
+        String[] p = lenText.trim().split(":");
+        try {
+            int sec = 0;
+            for (String s : p) {
+                sec = sec * 60 + Integer.parseInt(s.trim());
+            }
+            return sec;
+        } catch (Exception ignored) {
+            return 0;
+        }
+    }
+
+    private static String findContinuation(Object node) {
+        if (node instanceof JSONObject) {
+            JSONObject obj = (JSONObject) node;
+            for (String k : new String[] { "nextRadioContinuationData", "nextContinuationData" }) {
+                if (obj.has(k)) {
+                    JSONObject cd = obj.optJSONObject(k);
+                    if (cd != null) {
+                        String tok = cd.optString("continuation", "");
+                        if (!tok.isEmpty()) return tok;
+                    }
+                }
+            }
+            if (obj.has("continuationCommand")) {
+                JSONObject cc = obj.optJSONObject("continuationCommand");
+                if (cc != null) {
+                    String tok = cc.optString("token", "");
+                    if (!tok.isEmpty()) return tok;
+                }
+            }
+            JSONArray names = obj.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    String res = findContinuation(obj.opt(names.optString(i)));
+                    if (res != null) return res;
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            for (int i = 0; i < arr.length(); i++) {
+                String res = findContinuation(arr.opt(i));
+                if (res != null) return res;
+            }
+        }
+        return null;
+    }
+
+    private static void collectPanelTracks(Object node, List<Track> out, Set<String> seen) {
+        if (node instanceof JSONObject) {
+            JSONObject obj = (JSONObject) node;
+            if (obj.has("playlistPanelVideoRenderer")) {
+                JSONObject r = obj.optJSONObject("playlistPanelVideoRenderer");
+                if (r != null) {
+                    String vid = r.optString("videoId", null);
+                    String title = runsText(r.optJSONObject("title"));
+                    String byline = runsText(r.optJSONObject("shortBylineText"));
+                    if (byline.isEmpty()) byline = runsText(r.optJSONObject("longBylineText"));
+                    String lenStr = runsText(r.optJSONObject("lengthText"));
+                    if (vid != null && !vid.isEmpty() && !title.isEmpty() && seen.add(vid)) {
+                        Track t = new Track();
+                        t.id = vid;
+                        t.title = title;
+                        t.artist = extractArtist(byline);
+                        t.subtitle = lenStr.isEmpty() ? byline : (byline + " \u2022 " + lenStr);
+                        t.durationSec = parseDurationSec(lenStr);
+                        out.add(t);
+                    }
+                }
+            }
+            JSONArray names = obj.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    collectPanelTracks(obj.opt(names.optString(i)), out, seen);
+                }
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            for (int i = 0; i < arr.length(); i++) {
+                collectPanelTracks(arr.opt(i), out, seen);
+            }
+        }
+    }
+
     public static List<Track> fetchHomeTracks() throws Exception {
+        return fetchHomePage().tracks;
+    }
+
+    public static PageResult fetchHomePage() throws Exception {
         JSONObject req = new JSONObject();
         req.put("context", makeContext("WEB_REMIX", "1.20260323.03.00", cachedVisitorData, false));
         req.put("browseId", "FEmusic_home");
         String raw = httpPostJson("browse", "WEB_REMIX", "1.20260323.03.00", "67", UA_WEB, cachedVisitorData, true, req.toString());
         JSONObject root = new JSONObject(raw);
         saveVisitorData(root);
-        List<Track> out = mergeTracks(root);
-        if (out.isEmpty()) {
-            return searchTracks("Top Hits Songs");
+        PageResult pr = new PageResult();
+        pr.tracks.addAll(mergeTracks(root));
+        if (pr.tracks.isEmpty()) {
+            return searchTracksPage(HOME_DISCOVERY_QUERIES[0], null);
         }
-        return out;
+        return pr;
+    }
+
+    public static PageResult fetchHomeNext(int discoveryIdx, String continuation) throws Exception {
+        String q = HOME_DISCOVERY_QUERIES[Math.abs(discoveryIdx) % HOME_DISCOVERY_QUERIES.length];
+        return searchTracksPage(q, continuation);
     }
 
     public static List<Track> searchTracks(String query) throws Exception {
+        return searchTracksPage(query, null).tracks;
+    }
+
+    public static PageResult searchTracksPage(String query, String continuation) throws Exception {
         JSONObject req = new JSONObject();
         req.put("context", makeContext("WEB_REMIX", "1.20260323.03.00", cachedVisitorData, false));
-        req.put("query", query);
-        req.put("params", SONG_PARAMS);
+        if (continuation != null && !continuation.isEmpty()) {
+            req.put("continuation", continuation);
+        } else {
+            req.put("query", query);
+            req.put("params", SONG_PARAMS);
+        }
         String raw = httpPostJson("search", "WEB_REMIX", "1.20260323.03.00", "67", UA_WEB, cachedVisitorData, true, req.toString());
         JSONObject root = new JSONObject(raw);
         saveVisitorData(root);
-        List<Track> out = mergeTracks(root);
-        if (out.isEmpty()) {
+        PageResult pr = new PageResult();
+        pr.tracks.addAll(mergeTracks(root));
+        pr.continuation = findContinuation(root);
+        if (pr.tracks.isEmpty() && continuation == null) {
             req.remove("params");
             raw = httpPostJson("search", "WEB_REMIX", "1.20260323.03.00", "67", UA_WEB, cachedVisitorData, true, req.toString());
             root = new JSONObject(raw);
             saveVisitorData(root);
-            out = mergeTracks(root);
+            pr.tracks.addAll(mergeTracks(root));
+            pr.continuation = findContinuation(root);
         }
-        return out;
+        return pr;
+    }
+
+    public static PageResult fetchRadioNext(String seedVideoId, String seedTitle, String seedArtist, String continuation) throws Exception {
+        JSONObject req = new JSONObject();
+        req.put("context", makeContext("WEB_REMIX", "1.20260323.03.00", cachedVisitorData, false));
+        if (continuation != null && !continuation.isEmpty()) {
+            req.put("continuation", continuation);
+        } else {
+            req.put("videoId", seedVideoId);
+            req.put("playlistId", "RDAMVM" + seedVideoId);
+            req.put("isAudioOnly", true);
+        }
+        String raw = httpPostJson("next", "WEB_REMIX", "1.20260323.03.00", "67", UA_WEB, cachedVisitorData, true, req.toString());
+        JSONObject root = new JSONObject(raw);
+        saveVisitorData(root);
+        PageResult pr = new PageResult();
+        collectPanelTracks(root, pr.tracks, new HashSet<String>());
+        pr.continuation = findContinuation(root);
+        if (pr.tracks.isEmpty() && continuation == null && seedTitle != null && !seedTitle.isEmpty()) {
+            return searchTracksPage(seedTitle + (seedArtist != null && !seedArtist.isEmpty() ? " " + seedArtist : ""), null);
+        }
+        return pr;
     }
 
     private static String decryptSaavnUrl(String encB64) {
@@ -667,13 +804,18 @@ public class ConvxService extends Service {
     private AudioManager am;
     private WifiManager.WifiLock wifiLock;
     private final ExecutorService exec = Executors.newSingleThreadExecutor();
+    private final ExecutorService autoExec = Executors.newSingleThreadExecutor();
     private final ExecutorService proxyPool = Executors.newCachedThreadPool();
     private final Handler mainH = new Handler(Looper.getMainLooper());
     private int playGeneration = 0;
+    private int queueGeneration = 0;
     private volatile String activeStreamUrl = null;
     private ServerSocket proxyServer = null;
     private int proxyPort = 0;
     private String lastBroadcastKey = "";
+    private String radioContinuation = null;
+    private String radioSeedId = null;
+    private volatile boolean isFetchingMore = false;
 
     private final AudioManager.OnAudioFocusChangeListener focusListener = new AudioManager.OnAudioFocusChangeListener() {
         @Override
@@ -935,6 +1077,10 @@ public class ConvxService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         String act = intent != null ? intent.getAction() : null;
         if (ACTION_PLAY_QUEUE.equals(act)) {
+            queueGeneration++;
+            radioContinuation = null;
+            radioSeedId = null;
+            isFetchingMore = false;
             synchronized (pendingQueue) {
                 queue.clear();
                 queue.addAll(pendingQueue);
@@ -1003,6 +1149,7 @@ public class ConvxService extends Service {
         }
         notifyUi();
         updateNotif();
+        maybeExpandQueue(t);
 
         if (wifiLock != null && !wifiLock.isHeld()) {
             try { wifiLock.acquire(); } catch (Exception ignored) {}
@@ -1175,6 +1322,48 @@ public class ConvxService extends Service {
         startForeground(101, n);
     }
 
+    private void maybeExpandQueue(final ConvxInnertube.Track cur) {
+        if (isFetchingMore || cur == null || cur.localPath != null || cur.id == null) return;
+        final int remaining = queue.size() - 1 - currentIndex;
+        if (remaining > 8 && queue.size() > 25) return;
+        final int qGen = queueGeneration;
+        final String useCont = (cur.id.equals(radioSeedId) ? radioContinuation : null);
+        isFetchingMore = true;
+        autoExec.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final ConvxInnertube.PageResult pr = ConvxInnertube.fetchRadioNext(cur.id, cur.title, cur.artist, useCont);
+                    mainH.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            isFetchingMore = false;
+                            if (qGen != queueGeneration || pr == null || pr.tracks.isEmpty()) return;
+                            java.util.HashSet<String> existing = new java.util.HashSet<String>();
+                            for (ConvxInnertube.Track qt : queue) {
+                                if (qt.id != null) existing.add(qt.id);
+                            }
+                            int added = 0;
+                            for (ConvxInnertube.Track nt : pr.tracks) {
+                                if (nt.id != null && existing.add(nt.id)) {
+                                    queue.add(nt);
+                                    added++;
+                                }
+                            }
+                            radioSeedId = cur.id;
+                            radioContinuation = pr.continuation;
+                            if (added > 0) notifyUi();
+                        }
+                    });
+                } catch (Exception ignored) {
+                    mainH.post(new Runnable() {
+                        @Override public void run() { isFetchingMore = false; }
+                    });
+                }
+            }
+        });
+    }
+
     private void broadcastState(boolean force) {
         try {
             ConvxInnertube.Track t = currentTrack();
@@ -1210,6 +1399,7 @@ public class ConvxService extends Service {
             try { wifiLock.release(); } catch (Exception ignored) {}
         }
         exec.shutdownNow();
+        autoExec.shutdownNow();
         proxyPool.shutdownNow();
         if (proxyServer != null) {
             try { proxyServer.close(); } catch (Exception ignored) {}
@@ -1236,6 +1426,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.AbsListView;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
 import android.widget.EditText;
@@ -1267,6 +1458,10 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
             cur++;
             ad.setSelected(cur);
             lv.setSelection(cur);
+            if (cur >= list.size() - 4) {
+                if (lv == homeList) loadMoreHomeAsync();
+                else if (lv == searchList && !showingPresets) loadMoreSearchAsync();
+            }
         } else if (kc == KeyEvent.KEYCODE_DPAD_UP && cur > 0) {
             cur--;
             ad.setSelected(cur);
@@ -1291,6 +1486,9 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
     private TextView homeMsg;
     private final List<ConvxInnertube.Track> homeTracks = new ArrayList<>();
     private TrackAdapter homeAdapter;
+    private int homeDiscoveryIdx = 0;
+    private String homeNextToken = null;
+    private boolean homeLoadingMore = false;
 
     // Search Tab
     private LinearLayout searchPane;
@@ -1300,6 +1498,9 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
     private final List<ConvxInnertube.Track> searchTracks = new ArrayList<>();
     private boolean showingPresets = true;
     private TrackAdapter searchAdapter;
+    private String lastSearchQuery = "";
+    private String searchNextToken = null;
+    private boolean searchLoadingMore = false;
 
     // Player Tab
     private LinearLayout playerPane;
@@ -1471,6 +1672,12 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
                 }
             }
         });
+        homeList.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView v, int state) {}
+            @Override public void onScroll(AbsListView v, int first, int vis, int total) {
+                if (total > 0 && (first + vis) >= total - 4) loadMoreHomeAsync();
+            }
+        });
         homePane.addView(homeList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
     }
 
@@ -1553,6 +1760,12 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
                     ConvxService.playQueue(ConvxActivity.this, searchTracks, pos);
                     switchTab(TAB_PLAYER);
                 }
+            }
+        });
+        searchList.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView v, int state) {}
+            @Override public void onScroll(AbsListView v, int first, int vis, int total) {
+                if (!showingPresets && total > 0 && (first + vis) >= total - 4) loadMoreSearchAsync();
             }
         });
         searchPane.addView(searchList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -1784,20 +1997,37 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
         renderPlayerState();
     }
 
+    private void appendUniqueTracks(List<ConvxInnertube.Track> target, List<ConvxInnertube.Track> extra) {
+        java.util.HashSet<String> seen = new java.util.HashSet<String>();
+        for (ConvxInnertube.Track t : target) {
+            if (t.id != null) seen.add(t.id);
+        }
+        for (ConvxInnertube.Track t : extra) {
+            if (t.id != null && seen.add(t.id)) {
+                target.add(t);
+            }
+        }
+    }
+
     private void loadHomeAsync() {
         homeMsg.setVisibility(View.VISIBLE);
         homeMsg.setText("Loading YouTube Music...");
+        homeDiscoveryIdx = 0;
+        homeNextToken = null;
+        homeLoadingMore = true;
         io.execute(new Runnable() {
             @Override public void run() {
                 try {
-                    final List<ConvxInnertube.Track> res = ConvxInnertube.fetchHomeTracks();
+                    final ConvxInnertube.PageResult pr = ConvxInnertube.fetchHomePage();
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
+                            homeLoadingMore = false;
                             homeTracks.clear();
-                            homeTracks.addAll(res);
+                            homeTracks.addAll(pr.tracks);
+                            homeNextToken = pr.continuation;
                             homeAdapter.notifyDataSetChanged();
-                            homeMsg.setText(res.isEmpty() ? "No tracks loaded" : "YouTube Music (" + res.size() + ")");
-                            if (!res.isEmpty() && activeTab == TAB_HOME) {
+                            homeMsg.setText(pr.tracks.isEmpty() ? "No tracks loaded" : "YouTube Music (" + homeTracks.size() + "+)");
+                            if (!pr.tracks.isEmpty() && activeTab == TAB_HOME) {
                                 homeList.requestFocus();
                                 homeList.setSelection(0);
                             }
@@ -1806,8 +2036,44 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
                 } catch (final Exception e) {
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
+                            homeLoadingMore = false;
                             homeMsg.setText("Offline / check Wi-Fi");
                         }
+                    });
+                }
+            }
+        });
+    }
+
+    private void loadMoreHomeAsync() {
+        if (homeLoadingMore) return;
+        homeLoadingMore = true;
+        final int idx = homeDiscoveryIdx;
+        final String tok = homeNextToken;
+        io.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    final ConvxInnertube.PageResult pr = ConvxInnertube.fetchHomeNext(idx, tok);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            homeLoadingMore = false;
+                            int before = homeTracks.size();
+                            appendUniqueTracks(homeTracks, pr.tracks);
+                            if (pr.continuation != null && !pr.continuation.isEmpty()) {
+                                homeNextToken = pr.continuation;
+                            } else {
+                                homeNextToken = null;
+                                homeDiscoveryIdx = idx + 1;
+                            }
+                            if (homeTracks.size() > before) {
+                                homeAdapter.notifyDataSetChanged();
+                                homeMsg.setText("YouTube Music (" + homeTracks.size() + "+)");
+                            }
+                        }
+                    });
+                } catch (Exception ignored) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() { homeLoadingMore = false; }
                     });
                 }
             }
@@ -1824,20 +2090,25 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
             if (imm != null) imm.hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
         } catch (Exception ignored) {}
         showingPresets = false;
-        searchMsg.setText("Searching '" + query + "'...");
+        lastSearchQuery = query.trim();
+        searchNextToken = null;
+        searchLoadingMore = true;
+        searchMsg.setText("Searching '" + lastSearchQuery + "'...");
         searchTracks.clear();
         searchAdapter.notifyDataSetChanged();
         io.execute(new Runnable() {
             @Override public void run() {
                 try {
-                    final List<ConvxInnertube.Track> res = ConvxInnertube.searchTracks(query);
+                    final ConvxInnertube.PageResult pr = ConvxInnertube.searchTracksPage(lastSearchQuery, null);
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
+                            searchLoadingMore = false;
                             searchTracks.clear();
-                            searchTracks.addAll(res);
+                            searchTracks.addAll(pr.tracks);
+                            searchNextToken = pr.continuation;
                             searchAdapter.notifyDataSetChanged();
-                            searchMsg.setText(res.isEmpty() ? "No results" : "Results (" + res.size() + ") - Press OK to Play");
-                            if (!res.isEmpty()) {
+                            searchMsg.setText(pr.tracks.isEmpty() ? "No results" : "Results (" + searchTracks.size() + (searchNextToken != null ? "+) - Press OK to Play" : ") - Press OK to Play"));
+                            if (!pr.tracks.isEmpty()) {
                                 searchList.requestFocus();
                                 searchList.setSelection(0);
                             }
@@ -1846,8 +2117,40 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
                 } catch (final Exception e) {
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
+                            searchLoadingMore = false;
                             searchMsg.setText("Search error: " + e.getMessage());
                         }
+                    });
+                }
+            }
+        });
+    }
+
+    private void loadMoreSearchAsync() {
+        if (showingPresets || searchLoadingMore || searchNextToken == null || searchNextToken.isEmpty()) return;
+        searchLoadingMore = true;
+        final String tok = searchNextToken;
+        final String q = lastSearchQuery;
+        io.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    final ConvxInnertube.PageResult pr = ConvxInnertube.searchTracksPage(q, tok);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            searchLoadingMore = false;
+                            if (!q.equals(lastSearchQuery)) return;
+                            int before = searchTracks.size();
+                            appendUniqueTracks(searchTracks, pr.tracks);
+                            searchNextToken = pr.continuation;
+                            if (searchTracks.size() > before) {
+                                searchAdapter.notifyDataSetChanged();
+                                searchMsg.setText("Results (" + searchTracks.size() + (searchNextToken != null ? "+) - Press OK to Play" : ") - Press OK to Play"));
+                            }
+                        }
+                    });
+                } catch (Exception ignored) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() { searchLoadingMore = false; }
                     });
                 }
             }
