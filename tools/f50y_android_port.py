@@ -710,6 +710,9 @@ FIRST_BOOT_SH = """#!/system/bin/sh
     sleep 1
     svc wifi enable >/dev/null 2>&1 || true
   fi
+  if ! content query --uri content://cmsettings/secure --where "name='cm_setup_wizard_completed'" 2>/dev/null | grep -q "value=1"; then
+    content insert --uri content://cmsettings/secure --bind name:s:cm_setup_wizard_completed --bind value:i:1 >/dev/null 2>&1 || true
+  fi
 ) &
 
 if [ ! -f /data/.f50y_android_init ]; then
@@ -719,6 +722,9 @@ if [ ! -f /data/.f50y_android_init ]; then
       if [ "$(getprop sys.boot_completed)" = "1" ]; then
         settings put global device_provisioned 1
         settings put secure user_setup_complete 1
+        content insert --uri content://cmsettings/secure --bind name:s:cm_setup_wizard_completed --bind value:i:1 >/dev/null 2>&1 || true
+        content insert --uri content://cmsettings/secure --bind name:s:sysui_qs_tiles --bind value:s:wifi,bt,cell,hotspot,airplane,flashlight,dnd,rotation,location,edit >/dev/null 2>&1 || true
+        content insert --uri content://cmsettings/system --bind name:s:qs_quick_pulldown --bind value:i:1 >/dev/null 2>&1 || true
         settings put global adb_enabled 1
         settings put global stay_on_while_plugged_in 3
         settings put global wifi_sleep_policy 2
