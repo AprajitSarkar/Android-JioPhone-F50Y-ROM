@@ -2,7 +2,7 @@
 
 Genuine **Android 6.0.1 (`CyanogenMod 13 / armeabi-v7a`)** port, **F50Y DroidOS 1.0**, pure-Python Qualcomm **EDL 9008** (`Sahara` + `Firehose`) backup/flasher, and **Alpine Linux 3.20** toolkit for the **LYF F50Y / JioPhone F50Y** (`Qualcomm MSM8909`, `armv7l`, Linux `3.10.49`).
 
-> **Highlights:** Native `240x320` **RGB565** hardware LCD support (zero stripes), **Hardware `scrcpy` & `screenrecord` (`RGBA_8888` VirtualDisplay GPU FBO hook)**, **30s Auto-Lock + Genuine Android Swipe Lock Screen** (`OK` / `Up` keypad swipe unlock), **Native YouTube (`YouTube.apk` — 240p/360p H.264+AAC hardware playback, T9 Search, Saved Watchlist & Up Next)**, **Menu Call/Soft-L Custom App Uninstaller (`Yes`/`No` popup)**, **Borderless Home Screen & 3x4 App Menu (`F50YLauncher` v4)** with **Live Music Controls below the Clock**, **Convx Music (`YouTube Music + Offline MP3`)**, **Custom D-Pad Recents Manager (`[X]` close per-app & Close All)**, **Bluetooth** (`CM13` Bluedroid HAL), **Wi-Fi**, **Camera (`Snap` + `Gallery2`)**, **WebView Browser (`Lightning`)**, **Aurora Store**, **T9 Keypad IME (`F50YKeyIME`)**, **Smart Keypad & Mouse Cursor Daemon (`f50y_keyd`)**, **Wireless ADB (`:5555`)**, and **F50Y Web Monitor & Live Cast**.
+> **Highlights:** Native `240x320` **RGB565** hardware LCD support (zero stripes), **Auto-Hidden Immersive Navigation Bar** (swipe up from bottom edge when using touch), **Any-Key Screen Wake & Instant `<300ms` Up-Button Lockscreen Unlock** (`30s` Auto-Lock + Swipe Lock Screen), **Hardware NXP NQ330 NFC Studio (`F50YNfc.apk` + `f50y_nfcd`)** for **RX Tag Reading, Saving, Writing & RF TX Card Emulation**, **Self-Hosted Wi-Fi Cloud Phone (`F50YCloud.apk` + `f50y_cloudd` @ `:8080`)** with full-screen browser touch, native client phone keyboard & dynamic resolution scaling (`360x480` / `480x640` -> auto reset to `240x320` on Stop), **Native YouTube (`YouTube.apk`)** with big feed cards, **144p–720p/1080p Quality Selector**, **Landscape (`-90°`/`+90°`) & Vertical Fullscreen**, `1`/`3` Volume keys, T9 Search, Saved Watchlist & Up Next, **Hardware `scrcpy` & `screenrecord` (`RGBA_8888` VirtualDisplay GPU FBO hook)**, **Borderless Home Screen & App Menu (`F50YLauncher` v4)** with **Live Music Controls** and **Call/Soft-L Custom App Uninstaller**, **Convx Music (`YouTube Music + Offline MP3`)**, **Custom D-Pad Recents Manager**, **Bluetooth**, **Wi-Fi**, **Camera (`Snap` + `Gallery2`)**, **WebView Browser (`Lightning`)**, **Aurora Store**, **T9 Keypad IME (`F50YKeyIME`)**, and **Wireless ADB (`:5555`)**.
 
 ---
 
@@ -16,9 +16,13 @@ Genuine **Android 6.0.1 (`CyanogenMod 13 / armeabi-v7a`)** port, **F50Y DroidOS 
 | :---: | :---: | :---: |
 | ![Convx Music Search](docs/screenshots/convx_search.png) | ![D-Pad Recents Manager](docs/screenshots/recents.png) | ![Power Menu](docs/screenshots/power_menu.png) |
 
-| Clean Borderless Home | YouTube Home & Categories | YouTube 240p/360p Player |
+| Clean Borderless Home | YouTube Home (Big Cards) | YouTube VOD Player |
 | :---: | :---: | :---: |
 | ![Home Screen Idle](docs/screenshots/home_idle.png) | ![YouTube Home](docs/screenshots/youtube_home.png) | ![YouTube Player](docs/screenshots/youtube_player.png) |
+
+| YouTube Landscape Fullscreen | NFC Studio (NXP NQ330 RX/TX) | Cloud Cast (:8080 Self-Hosted) |
+| :---: | :---: | :---: |
+| ![YouTube Landscape Fullscreen](docs/screenshots/youtube_fullscreen.png) | ![NFC Studio RX/TX](docs/screenshots/nfc_studio.png) | ![Cloud Cast Server](docs/screenshots/cloud_cast.png) |
 
 | Menu Call / Soft-L Uninstall |
 | :---: |
@@ -36,7 +40,9 @@ Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`,
   - Injects a position-independent `DisplayDevice::makeCurrent`/`swapBuffers` GPU FBO/blit hook (`tools/f50y_sfhook.c`) so VirtualDisplays (`scrcpy`, `screenrecord`) compose on the primary `ctx565` sharegroup via an `RGBA_8888` FBO and blit to `mEGLSurface` through a shared `ctx8888` context for `OMX.qcom.video.encoder.avc`. (Note: Android 6.0.1 / API 23 requires `scrcpy` <= `v3.3.4`; `scrcpy 4.1+` throws `NoClassDefFoundError` on `java.util.function.Predicate`.)
 - **Bluetooth Fix:** Overlays CM13 `/system/lib/hw/bluetooth.default.so` so `com.android.bluetooth` matches `libbluetooth_jni.so` ABI without crashing, and sets `qcom.bluetooth.soc=smd` / `net.bt.name=F50Y`.
 - **SoftKeymaster & Location Fixes:** Excludes QSEE `keystore.msm8909.so` / `gatekeeper.msm8909.so` / `keystore.qcom.so` (clean fallback to `keystore.default.so`) and omits incompatible `com.qualcomm.location` glue, plus disables mismatched `dpmd`/`ppd` loops.
-- **Smart Keypad & Mouse Cursor Daemon (`tools/f50y_keyd.c`):**
+- **Immersive Navigation & Keypad Wake (`tools/f50y_keyd.c`):**
+  - Persists `policy_control=immersive.navigation=*` + `immersive_mode_confirmations=confirmed` so navigation buttons stay hidden during keypad usage and appear only when swiping up from the bottom edge via touch.
+  - **Any-Key Screen Wake + Instant Unlock:** Pressing any keypad key wakes the LCD cleanly without toggling sleep; pressing **D-Pad Up** or **OK** on the Swipe Lock Screen unlocks in `<300ms` via Binder (`service call window 51`).
   - **Red / End / Power button (`116`):**
     - Screen **OFF** -> Wakes to **Swipe Lock Screen** (auto-locks after `30s` inactivity even while charging)
     - On **Lock Screen** -> Tap **OK** or **D-Pad Up** to swipe unlock; tap **Red** again to sleep
@@ -55,9 +61,11 @@ Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`,
   - **Green Call (`231`):** Opens **F50Y Dialpad** / dials selected number
   - **`*` Key (`522`):** Short = `*` | **Hold `>= 450ms` = Volume Dialog Mode** (`Up/Down` adjusts volume)
   - **`#` Key (`523`):** Short = `#` / T9 mode (`abc` / `ABC` / `123`) | **Hold `>= 550ms` = Toggle D-Pad Mouse Cursor Mode** (D-Pad glides cursor @ 60Hz, Center OK = Left Click, `*` = Scroll Up, `#` = Scroll Down)
-- **Built-in Keypad Apps (`tools/f50y_android_apps.py`, `tools/f50y_convx_app.py`, & `tools/f50y_youtube_app.py`):**
+- **Built-in Keypad Apps (`tools/f50y_android_apps.py`, `tools/f50y_convx_app.py`, `tools/f50y_youtube_app.py`, `tools/f50y_nfc_app.py`, & `tools/f50y_cloud_app.py`):**
   - `F50YLauncher.apk` (`com.f50y.launcher` v4): Borderless `240x320` Home Screen with live **Clock + Seconds**, **Now Playing controls (`<< Prev | Play/Pause | Next >>`)** directly below the clock, separated **`MenuActivity`** borderless 3x4 app grid (with **Call / Soft-L custom app Uninstall `Yes`/`No` popup**), D-pad **`RecentsActivity`** task manager, and built-in **QVGA Dialpad (`DialpadActivity`)** with live contact search.
-  - `YouTube.apk` (`com.f50y.youtube`): Native hardware-accelerated H.264 (`240p` / `360p` / `144p`) + AAC player with loopback range proxy, Home/Category feeds (`All`, `Music`, `Tech`, `Gaming`, `Cricket`, `News`), T9 Search with infinite continuation pagination, Saved Watchlist, `OK` Play/Pause, `Left/Right` `±10s` seek, `#` Zoom, and Up Next related feed.
+  - `YouTube.apk` (`com.f50y.youtube`): Native hardware-accelerated H.264 + AAC player with loopback proxy, full-width big card Home/Category feeds (`All`, `Music`, `Tech`, `Gaming`, `Cricket`, `News`), **144p / 240p / 360p / 480p / 720p / 1080p Quality Picker (`0`)**, **`#` / `Full` Landscape (`-90°`/`+90°`) & Vertical Fullscreen (`2` flips orientation)**, **`1`/`3` Volume Down/Up**, `Left/Right` (or `Up/Down` in landscape) `±10s` seek, T9 Search, Saved Watchlist & Up Next.
+  - `F50YNfc.apk` (`com.f50y.nfc` + `tools/f50y_nfcd.c`): Real **NXP NQ330 (`/dev/nq-nci`) NFC Studio** supporting **RX Tag Reading & Dumping** (`UID`, `ATQA`, `SAK`, Type-2 pages, ISO-DEP NDEF), **Saving `.json` dumps**, **1-Click `OK` RF TX Card Emulation** (custom UID + Type-4 NDEF server), and **Custom Text/URL NDEF TX & Physical Tag Writing**.
+  - `F50YCloud.apk` (`com.f50y.cloud` + `tools/f50y_cloudd.c`): **Self-Hosted Cloud Phone (`:8080`)** running directly on the F50Y over Wi-Fi (zero PC/USB needed) — open in any phone browser for fullscreen touch mirror + native phone soft keyboard + dynamic CPU display sizing (`360x480`, `480x640`, `300x640`) that resets to `240x320` on Stop.
   - `ConvxMusic.apk` (`com.convx.music` v2.1): Lightweight YouTube Music streamer & offline MP3 player (`160k AAC` background playback with loopback proxy), featuring clean Queue/Up-Next info (no lyrics clutter), **unlimited Radio Up-Next auto-loading (`youtubei/v1/next`) & infinite Search/Home pagination**, and an auto-focused **`2.Search`** tab (press **OK** to search or **Down** for Quick Picks, plus quick **Search** header button).
   - `F50YKeyIME.apk` (`com.f50y.ime` v2): Multi-tap `abc` / `ABC` / `123` hardware keypad IME.
 - **Bundled / Optional Apps:**
@@ -75,7 +83,9 @@ Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`,
 | `tools/f50y_android_port.py` | End-to-end Android 6.0.1 (`CM13`) ROM builder (`--fetch-apps`, `--build-only`, `--pack-on-phone`, `--flash`) |
 | `tools/f50y_android_apps.py` | Compiles `F50YLauncher.apk` (Home, `MenuActivity`, `RecentsActivity`, `DialpadActivity`) and `F50YKeyIME.apk` |
 | `tools/f50y_convx_app.py` | Compiles `ConvxMusic.apk` (F50Y QVGA port inspired by [cosmictaserdev-creator/Convx](https://github.com/cosmictaserdev-creator/Convx)) |
-| `tools/f50y_youtube_app.py` | Compiles `YouTube.apk` (native H.264/AAC YouTube client with T9 Search, Home categories, Up Next & D-pad controls) |
+| `tools/f50y_youtube_app.py` | Compiles `YouTube.apk` (native H.264/AAC YouTube client with 144p–720p quality picker, Landscape Fullscreen, T9 Search & D-pad controls) |
+| `tools/f50y_nfc_app.py` & `tools/f50y_nfcd.c` | Builds `F50YNfc.apk` & native NXP NQ330 (`nq-nci`) HAL RX/TX/Write daemon (`f50y_nfcd`) |
+| `tools/f50y_cloud_app.py` & `tools/f50y_cloudd.c` | Builds `F50YCloud.apk` & self-hosted Wi-Fi HTTP/JPEG/`uinput` Cloud Cast daemon (`f50y_cloudd` @ `:8080`) |
 | `tools/f50y_keyd.c` | Native ARMv7 `evdev`/`uinput` daemon for smart Red key, Soft-R Recents, Soft-L StatusBar, and `#` Mouse Mode |
 | `tools/f50y_sfhook.c` | PIC Thumb-2 SurfaceFlinger hook enabling `RGBA_8888` VirtualDisplay (`scrcpy` / `screenrecord`) alongside RGB565 LCD |
 | `tools/f50y_vinput.c` | Native ARMv7 `uinput` pointer/touch/key bridge for F50Y Web Cast |

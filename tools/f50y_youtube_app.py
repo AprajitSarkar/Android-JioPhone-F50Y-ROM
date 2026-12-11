@@ -131,8 +131,11 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -156,6 +159,8 @@ public final class YtInnertube {
         public String cachedMuxedUrl = "";
         public int cachedQuality = 0;
         public long cacheExpiresAt = 0L;
+        public final List<Integer> availQualities = new ArrayList<>();
+        public final Map<Integer, String> qualityUrls = new HashMap<>();
 
         public String metaLine() {
             StringBuilder sb = new StringBuilder();
@@ -318,10 +323,10 @@ public final class YtInnertube {
                     if (t == null) continue;
                     String u = t.optString("url", "");
                     int w = t.optInt("width", 0);
-                    if (!u.isEmpty() && w >= 150 && w <= 360) return u;
+                    if (!u.isEmpty() && w >= 280 && w <= 480) return u;
                 }
-                JSONObject t0 = arr.optJSONObject(0);
-                if (t0 != null && !t0.optString("url", "").isEmpty()) return t0.optString("url", "");
+                JSONObject last = arr.optJSONObject(arr.length() - 1);
+                if (last != null && !last.optString("url", "").isEmpty()) return last.optString("url", "");
             }
         }
         if (videoId != null && !videoId.isEmpty()) {
@@ -524,11 +529,40 @@ public final class YtInnertube {
         return pr;
     }
 
+    private static int snapQualityHeight(int itag, int w, int h) {
+        if (itag == 160) return 144;
+        if (itag == 133) return 240;
+        if (itag == 134 || itag == 18) return 360;
+        if (itag == 135) return 480;
+        if (itag == 136 || itag == 22) return 720;
+        if (itag == 137) return 1080;
+        int m = (w > 0 && h > 0) ? Math.min(w, h) : h;
+        if (m <= 0) return 0;
+        if (m <= 180) return 144;
+        if (m <= 280) return 240;
+        if (m <= 400) return 360;
+        if (m <= 540) return 480;
+        if (m <= 800) return 720;
+        return 1080;
+    }
+
     public static void resolveStream(VideoItem v, int prefHeight) throws Exception {
         long now = System.currentTimeMillis();
-        if (v.cachedQuality == prefHeight && v.cacheExpiresAt > now
-                && ((!v.cachedVideoUrl.isEmpty() && !v.cachedAudioUrl.isEmpty()) || !v.cachedMuxedUrl.isEmpty())) {
-            return;
+        if (v.cacheExpiresAt > now && (!v.qualityUrls.isEmpty() || !v.cachedMuxedUrl.isEmpty())) {
+            int chosen = prefHeight;
+            if (!v.qualityUrls.containsKey(chosen) && !(chosen == 360 && !v.cachedMuxedUrl.isEmpty())) {
+                chosen = pickNearestQuality(v.availQualities, prefHeight);
+            }
+            if (chosen > 0 && v.qualityUrls.containsKey(chosen) && !v.cachedAudioUrl.isEmpty()) {
+                v.cachedVideoUrl = v.qualityUrls.get(chosen);
+                v.cachedQuality = chosen;
+                return;
+            }
+            if (chosen == 360 && !v.cachedMuxedUrl.isEmpty()) {
+                v.cachedVideoUrl = "";
+                v.cachedQuality = 360;
+                return;
+            }
         }
         JSONObject req = new JSONObject();
         req.put("context", makeContext("IOS", "21.03.1", true));
@@ -556,8 +590,10 @@ public final class YtInnertube {
         v.cachedMuxedUrl = "";
         v.cachedVideoUrl = "";
         v.cachedAudioUrl = "";
+        v.availQualities.clear();
+        v.qualityUrls.clear();
 
-        // Check progressive muxed formats first (itag 18 = 360p H.264+AAC)
+        // Check progressive muxed formats (itag 18 = 360p H.264+AAC)
         JSONArray fmts = sd.optJSONArray("formats");
         if (fmts != null) {
             for (int i = 0; i < fmts.length(); i++) {
@@ -573,9 +609,8 @@ public final class YtInnertube {
             }
         }
 
-        // Also resolve DASH H.264 video (133=240p, 134=360p, 160=144p) + AAC audio (140)
-        String u144 = "", u240 = "", u360 = "", uAnyVid = "";
-        String u140 = "", uAnyAud = "";
+        // Resolve all H.264/AVC MP4 streams (144p, 240p, 360p, 480p, 720p, 1080p) + AAC audio (140)
+        String u140 = "", uAnyAud = "", uAnyVid = "";
         JSONArray adap = sd.optJSONArray("adaptiveFormats");
         if (adap != null) {
             for (int i = 0; i < adap.length(); i++) {
@@ -586,10 +621,15 @@ public final class YtInnertube {
                 int itag = f.optInt("itag", 0);
                 String mime = f.optString("mimeType", "");
                 if (mime.startsWith("video/mp4")) {
-                    if (itag == 160) u144 = u;
-                    else if (itag == 133) u240 = u;
-                    else if (itag == 134) u360 = u;
-                    else if (uAnyVid.isEmpty()) uAnyVid = u;
+                    if (mime.contains("codecs=") && !mime.contains("avc1") && itag != 160 && itag != 133 && itag != 134 && itag != 135 && itag != 136 && itag != 137) {
+                        continue;
+                    }
+                    int q = snapQualityHeight(itag, f.optInt("width", 0), f.optInt("height", 0));
+                    if (q > 0 && !v.qualityUrls.containsKey(q)) {
+                        v.qualityUrls.put(q, u);
+                        v.availQualities.add(q);
+                    }
+                    if (uAnyVid.isEmpty()) uAnyVid = u;
                 } else if (mime.startsWith("audio/mp4")) {
                     if (itag == 140) u140 = u;
                     else if (uAnyAud.isEmpty()) uAnyAud = u;
@@ -597,25 +637,67 @@ public final class YtInnertube {
             }
         }
 
-        String pickedVid = "";
-        if (prefHeight >= 360) {
-            pickedVid = !u360.isEmpty() ? u360 : (!u240.isEmpty() ? u240 : (!u144.isEmpty() ? u144 : uAnyVid));
-        } else if (prefHeight >= 240) {
-            pickedVid = !u240.isEmpty() ? u240 : (!u360.isEmpty() ? u360 : (!u144.isEmpty() ? u144 : uAnyVid));
-        } else {
-            pickedVid = !u144.isEmpty() ? u144 : (!u240.isEmpty() ? u240 : (!u360.isEmpty() ? u360 : uAnyVid));
-        }
         String pickedAud = !u140.isEmpty() ? u140 : uAnyAud;
+        if (v.availQualities.isEmpty() && !pickedAud.isEmpty() && !uAnyVid.isEmpty()) {
+            v.qualityUrls.put(240, uAnyVid);
+            v.availQualities.add(240);
+        }
+        if (pickedAud.isEmpty()) {
+            v.availQualities.clear();
+            v.qualityUrls.clear();
+        }
+        if (!v.cachedMuxedUrl.isEmpty() && !v.availQualities.contains(360)) {
+            v.availQualities.add(360);
+        }
+        Collections.sort(v.availQualities, Collections.reverseOrder());
 
+        String chosenHls = sd.optString("hlsManifestUrl", "");
+        boolean isLive = (vd != null && (vd.optBoolean("isLiveContent", false) || vd.optBoolean("isLive", false)));
+        if (isLive && !chosenHls.isEmpty()) {
+            v.cachedMuxedUrl = chosenHls;
+            v.availQualities.clear();
+            v.availQualities.add(360);
+            v.cachedVideoUrl = "";
+            v.cachedAudioUrl = "";
+            v.cachedQuality = 360;
+            v.cacheExpiresAt = now + 120000L;
+            return;
+        }
+
+        int chosen = pickNearestQuality(v.availQualities, prefHeight);
+        String pickedVid = (chosen > 0 && v.qualityUrls.containsKey(chosen)) ? v.qualityUrls.get(chosen) : "";
+        String hlsUrl = sd.optString("hlsManifestUrl", "");
         if (v.cachedMuxedUrl.isEmpty() && (pickedVid.isEmpty() || pickedAud.isEmpty())) {
-            throw new Exception("No H264/AAC stream found");
+            if (!hlsUrl.isEmpty()) {
+                v.cachedMuxedUrl = hlsUrl;
+                v.availQualities.clear();
+                v.availQualities.add(360);
+                chosen = 360;
+            } else {
+                throw new Exception("No H264/AAC stream found");
+            }
         }
         v.cachedVideoUrl = pickedVid;
         v.cachedAudioUrl = pickedAud;
-        v.cachedQuality = prefHeight;
+        v.cachedQuality = chosen > 0 ? chosen : 360;
         long expSec = 18000L;
         try { expSec = Long.parseLong(sd.optString("expiresInSeconds", "18000")); } catch (Exception ignored) {}
         v.cacheExpiresAt = now + Math.max(60000L, (expSec - 120L) * 1000L);
+    }
+
+    private static int pickNearestQuality(List<Integer> quals, int target) {
+        if (quals.isEmpty()) return 0;
+        if (quals.contains(target)) return target;
+        int best = quals.get(0);
+        int bestDiff = Math.abs(best - target);
+        for (int q : quals) {
+            int d = Math.abs(q - target);
+            if (d < bestDiff || (d == bestDiff && q < best)) {
+                best = q;
+                bestDiff = d;
+            }
+        }
+        return best;
     }
 
     public static List<VideoItem> loadSaved(Context ctx) {
@@ -815,11 +897,13 @@ public final class YtProxy {
             }
             if (totalLen <= 0) totalLen = c0.getContentLength();
 
-            long finalEnd = (reqEnd >= reqStart && (totalLen <= 0 || reqEnd < totalLen)) ? reqEnd : (totalLen > 0 ? totalLen - 1L : firstEnd);
-            long outLen = (totalLen > 0) ? (finalEnd - reqStart + 1L) : -1L;
+            long finalEnd = totalLen > 0
+                ? ((reqEnd >= reqStart && reqEnd < totalLen) ? reqEnd : totalLen - 1L)
+                : ((reqEnd >= reqStart) ? reqEnd : -1L);
+            long outLen = (finalEnd >= reqStart) ? (finalEnd - reqStart + 1L) : -1L;
 
             StringBuilder hdr = new StringBuilder();
-            if (hasRange && totalLen > 0) {
+            if (hasRange && totalLen > 0 && finalEnd >= reqStart) {
                 hdr.append("HTTP/1.1 206 Partial Content\r\n");
                 hdr.append("Content-Range: bytes ").append(reqStart).append("-").append(finalEnd).append("/").append(totalLen).append("\r\n");
             } else {
@@ -839,11 +923,12 @@ public final class YtProxy {
 
             long cursor = reqStart;
             java.net.HttpURLConnection cur = c0;
-            while (cursor <= finalEnd) {
+            while (finalEnd < 0 || cursor <= finalEnd) {
                 if (cur == null) {
-                    long ce = Math.min(finalEnd, cursor + 524287L);
+                    long ce = (finalEnd > 0) ? Math.min(finalEnd, cursor + 524287L) : (cursor + 524287L);
                     cur = openUpstream(target, "bytes=" + cursor + "-" + ce, false);
-                    if (cur.getResponseCode() >= 400) {
+                    int rcode = cur.getResponseCode();
+                    if (rcode >= 400) {
                         cur.disconnect();
                         break;
                     }
@@ -853,17 +938,21 @@ public final class YtProxy {
                 int n;
                 long got = 0L;
                 while ((n = in.read(buf)) > 0) {
-                    long rem = finalEnd - cursor + 1L;
-                    int tw = (int) Math.min((long) n, rem);
-                    if (tw <= 0) break;
+                    int tw = n;
+                    if (finalEnd >= 0) {
+                        long rem = finalEnd - cursor + 1L;
+                        if (rem <= 0) break;
+                        tw = (int) Math.min((long) n, rem);
+                    }
                     out.write(buf, 0, tw);
                     cursor += tw;
                     got += tw;
                 }
                 in.close();
+                int lastCode = cur.getResponseCode();
                 cur.disconnect();
                 cur = null;
-                if (got == 0L) break;
+                if (got == 0L || (finalEnd < 0 && lastCode == 200)) break;
             }
             out.flush();
         } catch (Exception ignored) {
@@ -925,6 +1014,7 @@ import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -953,6 +1043,7 @@ public class MainActivity extends Activity {
     private final Map<String, String> homeContCache = new HashMap<>();
 
     private TextView tabHome, tabSearch, tabSaved, statusTxt;
+    private HorizontalScrollView catScroll;
     private LinearLayout catStrip, searchBox;
     private EditText searchEt;
     private Button searchGo, quickSearchBtn;
@@ -970,34 +1061,34 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xFF0F0F0F);
 
-        // Top Header
+        // Top Header (ultra-compact so Home video feed gets maximum space)
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setBackgroundColor(0xFF161618);
-        top.setPadding(6, 4, 6, 4);
+        top.setPadding(5, 2, 5, 2);
         top.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView badge = new TextView(this);
         badge.setText(" \u25B6 ");
         badge.setTextColor(Color.WHITE);
-        badge.setTextSize(10f);
+        badge.setTextSize(9f);
         badge.setTypeface(Typeface.DEFAULT_BOLD);
         GradientDrawable badgeBg = new GradientDrawable();
         badgeBg.setColor(0xFFFF0000);
-        badgeBg.setCornerRadius(4f);
+        badgeBg.setCornerRadius(3f);
         badge.setBackground(badgeBg);
         top.addView(badge);
 
         TextView logo = new TextView(this);
         logo.setText(" YouTube");
         logo.setTextColor(Color.WHITE);
-        logo.setTextSize(12.5f);
+        logo.setTextSize(11f);
         logo.setTypeface(Typeface.DEFAULT_BOLD);
         top.addView(logo);
 
         statusTxt = new TextView(this);
         statusTxt.setTextColor(0xFF94A3B8);
-        statusTxt.setTextSize(9f);
+        statusTxt.setTextSize(8.5f);
         statusTxt.setGravity(Gravity.END);
         statusTxt.setPadding(4, 0, 4, 0);
         top.addView(statusTxt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1005,9 +1096,9 @@ public class MainActivity extends Activity {
         quickSearchBtn = new Button(this);
         quickSearchBtn.setText("Search");
         quickSearchBtn.setAllCaps(false);
-        quickSearchBtn.setTextSize(9.5f);
+        quickSearchBtn.setTextSize(8.5f);
         quickSearchBtn.setTextColor(Color.WHITE);
-        quickSearchBtn.setPadding(6, 1, 6, 1);
+        quickSearchBtn.setPadding(5, 0, 5, 0);
         quickSearchBtn.setMinimumWidth(0);
         quickSearchBtn.setMinWidth(0);
         quickSearchBtn.setMinimumHeight(0);
@@ -1017,35 +1108,38 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) { switchTab(1); }
         });
-        top.addView(quickSearchBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, 22));
+        top.addView(quickSearchBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, 19));
         root.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // Tab Strip
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         tabs.setBackgroundColor(0xFF18181B);
-        tabs.setPadding(3, 2, 3, 2);
+        tabs.setPadding(3, 1, 3, 1);
 
         tabHome = makeTabBtn("1.Home", 0);
         tabSearch = makeTabBtn("2.Search", 1);
         tabSaved = makeTabBtn("3.Saved", 2);
-        tabs.addView(tabHome, new LinearLayout.LayoutParams(0, 24, 1f));
-        tabs.addView(tabSearch, new LinearLayout.LayoutParams(0, 24, 1f));
-        tabs.addView(tabSaved, new LinearLayout.LayoutParams(0, 24, 1f));
+        tabs.addView(tabHome, new LinearLayout.LayoutParams(0, 20, 1f));
+        tabs.addView(tabSearch, new LinearLayout.LayoutParams(0, 20, 1f));
+        tabs.addView(tabSaved, new LinearLayout.LayoutParams(0, 20, 1f));
         root.addView(tabs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Category Strip (Home only)
+        // Single-line Horizontal Category Strip (never wraps onto 2 lines)
+        catScroll = new HorizontalScrollView(this);
+        catScroll.setHorizontalScrollBarEnabled(false);
+        catScroll.setBackgroundColor(0xFF121214);
         catStrip = new LinearLayout(this);
         catStrip.setOrientation(LinearLayout.HORIZONTAL);
-        catStrip.setBackgroundColor(0xFF121214);
-        catStrip.setPadding(3, 2, 3, 3);
+        catStrip.setPadding(3, 1, 3, 2);
         for (int i = 0; i < CATS.length; i++) {
             final int ci = i;
             TextView cv = new TextView(this);
             cv.setText(CATS[i]);
-            cv.setTextSize(9.5f);
+            cv.setTextSize(8.5f);
+            cv.setSingleLine(true);
             cv.setGravity(Gravity.CENTER);
-            cv.setPadding(2, 2, 2, 2);
+            cv.setPadding(5, 1, 5, 1);
             cv.setFocusable(true);
             cv.setFocusableInTouchMode(true);
             cv.setOnClickListener(new View.OnClickListener() {
@@ -1058,9 +1152,7 @@ public class MainActivity extends Activity {
             });
             cv.setOnFocusChangeListener(new View.OnFocusChangeListener() {
                 @Override
-                public void onFocusChange(View v, boolean hasFocus) {
-                    updateCatsUi();
-                }
+                public void onFocusChange(View v, boolean hasFocus) { updateCatsUi(); }
             });
             cv.setOnKeyListener(new View.OnKeyListener() {
                 @Override
@@ -1089,9 +1181,12 @@ public class MainActivity extends Activity {
                 }
             });
             catViews.add(cv);
-            catStrip.addView(cv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, 18);
+            clp.setMargins(0, 0, 3, 0);
+            catStrip.addView(cv, clp);
         }
-        root.addView(catStrip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        catScroll.addView(catStrip);
+        root.addView(catScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // Search Box (Search tab only)
         searchBox = new LinearLayout(this);
@@ -1198,10 +1293,10 @@ public class MainActivity extends Activity {
         TextView foot = new TextView(this);
         foot.setBackgroundColor(0xFF161618);
         foot.setTextColor(0xFF94A3B8);
-        foot.setTextSize(9f);
+        foot.setTextSize(8f);
         foot.setGravity(Gravity.CENTER);
-        foot.setPadding(2, 3, 2, 3);
-        foot.setText("OK:Play  1-3:Tabs  *:Save  Back:Exit");
+        foot.setPadding(2, 1, 2, 1);
+        foot.setText("OK:Play  1-3:Tabs  *:Save  Up/Dn:Scroll");
         root.addView(foot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         setContentView(root);
@@ -1279,7 +1374,7 @@ public class MainActivity extends Activity {
     private void switchTab(int idx) {
         currentTab = idx;
         updateTabsUi();
-        catStrip.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
+        catScroll.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
         searchBox.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
         if (idx == 0) {
             hideIme();
@@ -1466,6 +1561,31 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN && getCurrentFocus() == listView) {
+            int kc = event.getKeyCode();
+            if (kc == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (selectedRow + 1 < items.size()) {
+                    selectedRow++;
+                    listView.setSelectionFromTop(selectedRow, 6);
+                    adapter.notifyDataSetChanged();
+                    maybeLoadMore(selectedRow);
+                }
+                return true;
+            }
+            if (kc == KeyEvent.KEYCODE_DPAD_UP) {
+                if (selectedRow > 0) {
+                    selectedRow--;
+                    listView.setSelectionFromTop(selectedRow, 6);
+                    adapter.notifyDataSetChanged();
+                    return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         boolean typing = (getCurrentFocus() == searchEt);
         if (!typing) {
@@ -1496,14 +1616,13 @@ public class MainActivity extends Activity {
         @Override public long getItemId(int p) { return p; }
         @Override
         public View getView(int p, View cv, ViewGroup parent) {
-            LinearLayout row;
+            LinearLayout card;
             ImageView iv;
             TextView durTv, titleTv, metaTv;
             if (cv == null) {
-                row = new LinearLayout(MainActivity.this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setPadding(4, 4, 4, 4);
-                row.setGravity(Gravity.CENTER_VERTICAL);
+                card = new LinearLayout(MainActivity.this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(5, 4, 5, 5);
 
                 FrameLayout thBox = new FrameLayout(MainActivity.this);
                 thBox.setBackgroundColor(0xFF1F1F23);
@@ -1512,41 +1631,40 @@ public class MainActivity extends Activity {
                 thBox.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
                 durTv = new TextView(MainActivity.this);
-                durTv.setBackgroundColor(0xCC000000);
+                durTv.setBackgroundColor(0xDD000000);
                 durTv.setTextColor(Color.WHITE);
-                durTv.setTextSize(8f);
-                durTv.setPadding(2, 0, 2, 0);
+                durTv.setTextSize(8.5f);
+                durTv.setTypeface(Typeface.DEFAULT_BOLD);
+                durTv.setPadding(3, 1, 3, 1);
                 FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 dlp.gravity = Gravity.BOTTOM | Gravity.END;
+                dlp.setMargins(0, 0, 4, 4);
                 thBox.addView(durTv, dlp);
-                row.addView(thBox, new LinearLayout.LayoutParams(76, 44));
+                // Big full-width 16:9 thumbnail like official YouTube mobile feed
+                card.addView(thBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 126));
 
-                LinearLayout info = new LinearLayout(MainActivity.this);
-                info.setOrientation(LinearLayout.VERTICAL);
-                info.setPadding(5, 0, 2, 0);
                 titleTv = new TextView(MainActivity.this);
                 titleTv.setTextSize(10.5f);
                 titleTv.setTypeface(Typeface.DEFAULT_BOLD);
                 titleTv.setMaxLines(2);
                 titleTv.setEllipsize(TextUtils.TruncateAt.END);
-                info.addView(titleTv);
+                titleTv.setPadding(1, 3, 1, 1);
+                card.addView(titleTv);
 
                 metaTv = new TextView(MainActivity.this);
                 metaTv.setTextColor(0xFFA1A1AA);
                 metaTv.setTextSize(8.5f);
                 metaTv.setMaxLines(1);
                 metaTv.setEllipsize(TextUtils.TruncateAt.END);
-                info.addView(metaTv);
-
-                row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                metaTv.setPadding(1, 0, 1, 0);
+                card.addView(metaTv);
             } else {
-                row = (LinearLayout) cv;
-                FrameLayout thBox = (FrameLayout) row.getChildAt(0);
+                card = (LinearLayout) cv;
+                FrameLayout thBox = (FrameLayout) card.getChildAt(0);
                 iv = (ImageView) thBox.getChildAt(0);
                 durTv = (TextView) thBox.getChildAt(1);
-                LinearLayout info = (LinearLayout) row.getChildAt(1);
-                titleTv = (TextView) info.getChildAt(0);
-                metaTv = (TextView) info.getChildAt(1);
+                titleTv = (TextView) card.getChildAt(1);
+                metaTv = (TextView) card.getChildAt(2);
             }
             YtInnertube.VideoItem v = items.get(p);
             titleTv.setText(v.title);
@@ -1560,11 +1678,11 @@ public class MainActivity extends Activity {
             YtInnertube.loadThumb(iv, v.thumbUrl);
             boolean sel = (p == selectedRow) && listView.hasFocus();
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(sel ? 0xFF281214 : 0xFF0F0F0F);
+            bg.setColor(sel ? 0xFF241112 : 0xFF0F0F0F);
             if (sel) bg.setStroke(2, 0xFFFF0000);
-            row.setBackground(bg);
+            card.setBackground(bg);
             titleTv.setTextColor(sel ? Color.WHITE : 0xFFE4E4E7);
-            return row;
+            return card;
         }
     }
 }
@@ -1574,20 +1692,31 @@ public class MainActivity extends Activity {
 YT_PLAYER_JAVA = r"""package com.f50y.youtube;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.graphics.Color;
+import android.graphics.Matrix;
+import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
+import android.media.PlaybackParams;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.text.TextUtils;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
-import android.view.SurfaceHolder;
-import android.view.SurfaceView;
+import android.view.Surface;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
@@ -1606,14 +1735,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
+public class PlayerActivity extends Activity implements TextureView.SurfaceTextureListener, SensorEventListener {
+    private static final String TAG = "YtPlayer";
+
     private final Handler ui = new Handler(Looper.getMainLooper());
     private FrameLayout videoFrame;
-    private SurfaceView surfaceView;
-    private View hudBar;
-    private TextView hudTitle, hudStatus, hudTime, hudToast, titleTv, chanTv;
+    private TextureView textureView;
+    private LinearLayout hudBar, metaBox;
+    private TextView hudTitle, hudStatus, hudTime, hudToast, titleTv, chanTv, footTv;
     private ProgressBar progBar;
-    private Button btnPlay, btnSave, btnQual, btnZoom, btnNext;
+    private Button btnPlay, btnFull, btnSave, btnQual, btnNext;
     private ListView relList;
     private RelAdapter relAdapter;
 
@@ -1623,32 +1754,42 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     private int selectedRel = 0;
 
     private MediaPlayer mpVideo, mpAudio;
-    private volatile boolean surfReady = false;
+    private Surface videoSurface;
     private volatile boolean vidPrepared = false;
     private volatile boolean audPrepared = false;
     private volatile boolean muxedMode = false;
     private volatile boolean wantPlay = true;
-    private volatile boolean vidBuffering = false;
-    private volatile boolean audBuffering = false;
     private volatile int playGen = 0;
-    private int prefQuality = 240; // Crisp & fast 240p default for 240x320; 0 key toggles 360p/240p/144p
+    private long startedAtMs = 0L;
+    private long lastSyncSeekAt = 0L;
+    private int prefQuality = 240;
     private int resumeSeekMs = 0;
     private int videoW = 16, videoH = 9;
-    private boolean expanded = false;
+
+    // fsMode: 0=compact, 1=landscape CCW (-90, keypad right), 2=vertical fullscreen (0), 3=landscape CW (+90, keypad left)
+    private int fsMode = 0;
     private long hideHudAt = 0L;
     private PowerManager.WakeLock wakeLock;
+    private AudioManager audioMgr;
+    private SensorManager sensorMgr;
+    private Sensor accelSensor;
+    private long lastSensorFlip = 0L;
 
     private final Runnable tickTask = new Runnable() {
         @Override
         public void run() {
             updatePlaybackTick();
-            ui.postDelayed(this, 350);
+            ui.postDelayed(this, 450);
         }
     };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        audioMgr = (AudioManager) getSystemService(AUDIO_SERVICE);
+        sensorMgr = (SensorManager) getSystemService(SENSOR_SERVICE);
+        if (sensorMgr != null) accelSensor = sensorMgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
 
         try {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -1662,22 +1803,27 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xFF0F0F0F);
 
-        // Video Player Surface Box (Focusable top widget -> OK Play/Pause, Left/Right Seek -10/+10)
         videoFrame = new FrameLayout(this);
         videoFrame.setBackgroundColor(Color.BLACK);
         videoFrame.setFocusable(true);
         videoFrame.setFocusableInTouchMode(true);
+        videoFrame.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                    fitTexture();
+                    updateHudRotation();
+                }
+            }
+        });
 
-        surfaceView = new SurfaceView(this);
-        surfaceView.getHolder().addCallback(this);
-        FrameLayout.LayoutParams svLp = new FrameLayout.LayoutParams(240, 135);
-        svLp.gravity = Gravity.CENTER;
-        videoFrame.addView(surfaceView, svLp);
+        textureView = new TextureView(this);
+        textureView.setSurfaceTextureListener(this);
+        videoFrame.addView(textureView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // HUD Overlay inside videoFrame
-        LinearLayout hud = new LinearLayout(this);
-        hud.setOrientation(LinearLayout.VERTICAL);
-        hudBar = hud;
+        // HUD Overlay
+        hudBar = new LinearLayout(this);
+        hudBar.setOrientation(LinearLayout.VERTICAL);
 
         LinearLayout topHud = new LinearLayout(this);
         topHud.setBackgroundColor(0xAA000000);
@@ -1693,14 +1839,15 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         hudStatus.setTextSize(9f);
         hudStatus.setTypeface(Typeface.DEFAULT_BOLD);
         topHud.addView(hudStatus);
-        hud.addView(topHud, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        hudBar.addView(topHud, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         hudToast = new TextView(this);
         hudToast.setTextColor(Color.WHITE);
         hudToast.setTextSize(13f);
         hudToast.setTypeface(Typeface.DEFAULT_BOLD);
         hudToast.setGravity(Gravity.CENTER);
-        hud.addView(hudToast, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        hudToast.setShadowLayer(3f, 0f, 1f, Color.BLACK);
+        hudBar.addView(hudToast, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         LinearLayout botHud = new LinearLayout(this);
         botHud.setOrientation(LinearLayout.VERTICAL);
@@ -1713,9 +1860,11 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         progBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progBar.setMax(1000);
         botHud.addView(progBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 4));
-        hud.addView(botHud, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        hudBar.addView(botHud, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        videoFrame.addView(hud, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams hudLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        hudLp.gravity = Gravity.CENTER;
+        videoFrame.addView(hudBar, hudLp);
         videoFrame.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
@@ -1727,10 +1876,10 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             @Override
             public void onClick(View v) { togglePlayPause(); }
         });
-        root.addView(videoFrame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 136));
+        root.addView(videoFrame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 132));
 
         // Details + Action Pills
-        LinearLayout metaBox = new LinearLayout(this);
+        metaBox = new LinearLayout(this);
         metaBox.setOrientation(LinearLayout.VERTICAL);
         metaBox.setBackgroundColor(0xFF141416);
         metaBox.setPadding(5, 3, 5, 3);
@@ -1754,11 +1903,11 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         pills.setOrientation(LinearLayout.HORIZONTAL);
         pills.setPadding(0, 3, 0, 1);
         btnPlay = makePill("Pause", new View.OnClickListener() { @Override public void onClick(View v) { togglePlayPause(); } });
+        btnFull = makePill("Full", new View.OnClickListener() { @Override public void onClick(View v) { toggleFullscreen(); } });
         btnSave = makePill("Save", new View.OnClickListener() { @Override public void onClick(View v) { doToggleSave(); } });
         btnQual = makePill("240p", new View.OnClickListener() { @Override public void onClick(View v) { cycleQuality(); } });
-        btnZoom = makePill("Zoom", new View.OnClickListener() { @Override public void onClick(View v) { toggleExpand(); } });
         btnNext = makePill("Next", new View.OnClickListener() { @Override public void onClick(View v) { playNext(); } });
-        Button[] ps = { btnPlay, btnSave, btnQual, btnZoom, btnNext };
+        Button[] ps = { btnPlay, btnFull, btnSave, btnQual, btnNext };
         for (int i = 0; i < ps.length; i++) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, 22, 1f);
             if (i > 0) lp.setMargins(2, 0, 0, 0);
@@ -1796,20 +1945,20 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         });
         root.addView(relList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        TextView foot = new TextView(this);
-        foot.setBackgroundColor(0xFF161618);
-        foot.setTextColor(0xFF94A3B8);
-        foot.setTextSize(8.5f);
-        foot.setGravity(Gravity.CENTER);
-        foot.setPadding(2, 2, 2, 2);
-        foot.setText("OK:Pause  \u25C0\u25B6:\u00B110s  #:Zoom  0:Qual  1/3:Prev/Next");
-        root.addView(foot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        footTv = new TextView(this);
+        footTv.setBackgroundColor(0xFF161618);
+        footTv.setTextColor(0xFF94A3B8);
+        footTv.setTextSize(8.5f);
+        footTv.setGravity(Gravity.CENTER);
+        footTv.setPadding(2, 2, 2, 2);
+        footTv.setText("OK:Pause  \u25C0\u25B6:\u00B110s  #:Full  1/3:Vol-/+  0:Qual");
+        root.addView(footTv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         setContentView(root);
         videoFrame.requestFocus();
         styleVideoBorder(true);
         startCurrentVideo();
-        ui.postDelayed(tickTask, 350);
+        ui.postDelayed(tickTask, 450);
     }
 
     private Button makePill(String txt, View.OnClickListener oc) {
@@ -1845,6 +1994,11 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void styleVideoBorder(boolean focus) {
+        if (fsMode != 0) {
+            videoFrame.setPadding(0, 0, 0, 0);
+            videoFrame.setBackgroundColor(Color.BLACK);
+            return;
+        }
         videoFrame.setPadding(focus ? 2 : 0, focus ? 2 : 0, focus ? 2 : 0, focus ? 2 : 0);
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(Color.BLACK);
@@ -1861,7 +2015,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void showHudTemp() {
-        hideHudAt = System.currentTimeMillis() + 3200L;
+        hideHudAt = System.currentTimeMillis() + 3000L;
         hudBar.setVisibility(View.VISIBLE);
     }
 
@@ -1876,6 +2030,15 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         }, 1200);
     }
 
+    private void adjustVol(int dir) {
+        if (audioMgr == null) return;
+        audioMgr.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir > 0 ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER, 0);
+        int cur = audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC);
+        int max = Math.max(1, audioMgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+        int pct = Math.round((cur * 100f) / max);
+        flashToast("Vol " + pct + "%");
+    }
+
     private void startCurrentVideo() {
         final YtInnertube.VideoItem v = currentItem();
         if (v == null) { finish(); return; }
@@ -1884,8 +2047,6 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         vidPrepared = false;
         audPrepared = false;
         muxedMode = false;
-        vidBuffering = false;
-        audBuffering = false;
         releasePlayersAsync();
 
         titleTv.setText(v.title);
@@ -1909,13 +2070,17 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 try {
                     YtInnertube.resolveStream(v, prefQuality);
                     if (gen != playGen) return;
-                    final String mUrl = !v.cachedMuxedUrl.isEmpty() ? YtProxy.register(v.cachedMuxedUrl) : "";
+                    final String mUrl = !v.cachedMuxedUrl.isEmpty()
+                            ? (v.cachedMuxedUrl.contains(".m3u8") ? v.cachedMuxedUrl : YtProxy.register(v.cachedMuxedUrl))
+                            : "";
                     final String vUrl = !v.cachedVideoUrl.isEmpty() ? YtProxy.register(v.cachedVideoUrl) : "";
                     final String aUrl = !v.cachedAudioUrl.isEmpty() ? YtProxy.register(v.cachedAudioUrl) : "";
                     ui.post(new Runnable() {
                         @Override
                         public void run() {
                             if (gen != playGen) return;
+                            prefQuality = v.cachedQuality > 0 ? v.cachedQuality : prefQuality;
+                            btnQual.setText(prefQuality + "p");
                             startMediaPlayers(gen, mUrl, vUrl, aUrl);
                         }
                     });
@@ -1941,7 +2106,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 mpVideo = new MediaPlayer();
                 mpVideo.setAudioStreamType(AudioManager.STREAM_MUSIC);
                 mpVideo.setVolume(0f, 0f);
-                if (surfReady) mpVideo.setDisplay(surfaceView.getHolder());
+                if (videoSurface != null) mpVideo.setSurface(videoSurface);
                 mpVideo.setDataSource(vidUrl);
                 mpVideo.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
                     @Override
@@ -1949,7 +2114,7 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                         if (width > 0 && height > 0) {
                             videoW = width;
                             videoH = height;
-                            fitSurface();
+                            fitTexture();
                         }
                     }
                 });
@@ -1964,14 +2129,8 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 mpVideo.setOnInfoListener(new MediaPlayer.OnInfoListener() {
                     @Override
                     public boolean onInfo(MediaPlayer mp, int what, int extra) {
-                        if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
-                            vidBuffering = true;
-                            pauseAudioSilently();
-                            hudStatus.setText("Buffering...");
-                        } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
-                            vidBuffering = false;
-                            syncResumeAfterBuffer();
-                        }
+                        if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) hudStatus.setText("Buffering...");
+                        else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) hudStatus.setText(prefQuality + "p");
                         return false;
                     }
                 });
@@ -1984,7 +2143,12 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 mpVideo.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                     @Override
                     public boolean onError(MediaPlayer mp, int what, int extra) {
-                        hudStatus.setText("VErr " + what);
+                        Log.e(TAG, "Video error " + what + "/" + extra);
+                        if (gen == playGen) {
+                            vidPrepared = false;
+                            hudStatus.setText("VErr " + what);
+                            flashToast("Stream error - press Next");
+                        }
                         return true;
                     }
                 });
@@ -2001,18 +2165,11 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                         maybeStartBoth(gen);
                     }
                 });
-                mpAudio.setOnInfoListener(new MediaPlayer.OnInfoListener() {
+                mpAudio.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                     @Override
-                    public boolean onInfo(MediaPlayer mp, int what, int extra) {
-                        if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
-                            audBuffering = true;
-                            pauseVideoSilently();
-                            hudStatus.setText("Buffering...");
-                        } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
-                            audBuffering = false;
-                            syncResumeAfterBuffer();
-                        }
-                        return false;
+                    public boolean onError(MediaPlayer mp, int what, int extra) {
+                        Log.e(TAG, "Audio error " + what + "/" + extra);
+                        return true;
                     }
                 });
                 mpAudio.prepareAsync();
@@ -2020,12 +2177,12 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 muxedMode = true;
                 mpVideo = new MediaPlayer();
                 mpVideo.setAudioStreamType(AudioManager.STREAM_MUSIC);
-                if (surfReady) mpVideo.setDisplay(surfaceView.getHolder());
+                if (videoSurface != null) mpVideo.setSurface(videoSurface);
                 mpVideo.setDataSource(muxedUrl);
                 mpVideo.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
                     @Override
                     public void onVideoSizeChanged(MediaPlayer mp, int width, int height) {
-                        if (width > 0 && height > 0) { videoW = width; videoH = height; fitSurface(); }
+                        if (width > 0 && height > 0) { videoW = width; videoH = height; fitTexture(); }
                     }
                 });
                 mpVideo.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
@@ -2041,6 +2198,18 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                     @Override
                     public void onCompletion(MediaPlayer mp) {
                         if (gen == playGen) playNext();
+                    }
+                });
+                mpVideo.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                    @Override
+                    public boolean onError(MediaPlayer mp, int what, int extra) {
+                        Log.e(TAG, "Muxed error " + what + "/" + extra);
+                        if (gen == playGen) {
+                            vidPrepared = false;
+                            hudStatus.setText("VErr " + what);
+                            flashToast("Live/stream error");
+                        }
+                        return true;
                     }
                 });
                 mpVideo.prepareAsync();
@@ -2058,41 +2227,19 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             if (mpAudio != null) try { mpAudio.seekTo(resumeSeekMs); } catch (Exception ignored) {}
             resumeSeekMs = 0;
         }
+        startedAtMs = System.currentTimeMillis();
+        lastSyncSeekAt = startedAtMs;
         if (wantPlay) {
-            try { mpVideo.start(); } catch (Exception ignored) {}
             if (mpAudio != null) try { mpAudio.start(); } catch (Exception ignored) {}
+            try { mpVideo.start(); } catch (Exception ignored) {}
             acquireWake();
             hudStatus.setText(prefQuality + "p");
             hudToast.setText("");
             hideHudAt = System.currentTimeMillis() + 2600L;
+            Log.i(TAG, "Playback started cleanly gen=" + gen + " " + videoW + "x" + videoH);
         } else {
             hudStatus.setText("Paused");
         }
-    }
-
-    private void pauseAudioSilently() {
-        if (mpAudio != null && audPrepared) {
-            try { if (mpAudio.isPlaying()) mpAudio.pause(); } catch (Exception ignored) {}
-        }
-    }
-
-    private void pauseVideoSilently() {
-        if (mpVideo != null && vidPrepared) {
-            try { if (mpVideo.isPlaying()) mpVideo.pause(); } catch (Exception ignored) {}
-        }
-    }
-
-    private void syncResumeAfterBuffer() {
-        if (!wantPlay || vidBuffering || audBuffering || !vidPrepared || (!muxedMode && !audPrepared)) return;
-        try {
-            int vp = mpVideo.getCurrentPosition();
-            if (mpAudio != null && Math.abs(vp - mpAudio.getCurrentPosition()) > 250) {
-                mpAudio.seekTo(vp);
-            }
-            if (!mpVideo.isPlaying()) mpVideo.start();
-            if (mpAudio != null && !mpAudio.isPlaying()) mpAudio.start();
-            hudStatus.setText(prefQuality + "p");
-        } catch (Exception ignored) {}
     }
 
     private void togglePlayPause() {
@@ -2102,24 +2249,18 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
             hudToast.setText("");
             hudStatus.setText(prefQuality + "p");
             acquireWake();
-            if (mpVideo != null && vidPrepared) {
-                try {
-                    if (mpAudio != null && audPrepared) {
-                        int vp = mpVideo.getCurrentPosition();
-                        if (Math.abs(vp - mpAudio.getCurrentPosition()) > 200) mpAudio.seekTo(vp);
-                        mpAudio.start();
-                    }
-                    mpVideo.start();
-                } catch (Exception ignored) {}
-            }
+            try {
+                if (mpAudio != null && audPrepared) mpAudio.start();
+                if (mpVideo != null && vidPrepared) mpVideo.start();
+            } catch (Exception ignored) {}
             showHudTemp();
         } else {
             btnPlay.setText("Play");
             hudToast.setText("PAUSED");
             hudStatus.setText("Paused");
             releaseWake();
-            pauseVideoSilently();
-            pauseAudioSilently();
+            try { if (mpVideo != null && vidPrepared && mpVideo.isPlaying()) mpVideo.pause(); } catch (Exception ignored) {}
+            try { if (mpAudio != null && audPrepared && mpAudio.isPlaying()) mpAudio.pause(); } catch (Exception ignored) {}
             hudBar.setVisibility(View.VISIBLE);
         }
     }
@@ -2128,9 +2269,14 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
         if (mpVideo == null || !vidPrepared) return;
         try {
             int dur = mpVideo.getDuration();
+            if (dur <= 0 || dur > 6 * 3600 * 1000) {
+                flashToast("Live stream (no seek)");
+                return;
+            }
             int cur = mpVideo.getCurrentPosition();
             int target = Math.max(0, cur + deltaMs);
             if (dur > 1000) target = Math.min(dur - 500, target);
+            lastSyncSeekAt = System.currentTimeMillis();
             mpVideo.seekTo(target);
             if (mpAudio != null && audPrepared) mpAudio.seekTo(target);
             flashToast(deltaMs > 0 ? "+10s" : "-10s");
@@ -2138,40 +2284,146 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void cycleQuality() {
-        try {
-            if (mpVideo != null && vidPrepared) resumeSeekMs = mpVideo.getCurrentPosition();
-        } catch (Exception ignored) {}
-        if (prefQuality == 240) prefQuality = 360;
-        else if (prefQuality == 360) prefQuality = 144;
-        else prefQuality = 240;
-        Toast.makeText(this, "Quality: " + prefQuality + "p", Toast.LENGTH_SHORT).show();
-        startCurrentVideo();
+        final YtInnertube.VideoItem v = currentItem();
+        if (v == null || v.availQualities.isEmpty()) {
+            try { if (mpVideo != null && vidPrepared) resumeSeekMs = mpVideo.getCurrentPosition(); } catch (Exception ignored) {}
+            if (prefQuality == 240) prefQuality = 360;
+            else if (prefQuality == 360) prefQuality = 480;
+            else if (prefQuality == 480) prefQuality = 720;
+            else if (prefQuality == 720) prefQuality = 144;
+            else prefQuality = 240;
+            Toast.makeText(this, "Quality: " + prefQuality + "p", Toast.LENGTH_SHORT).show();
+            startCurrentVideo();
+            return;
+        }
+        final Integer[] qs = v.availQualities.toArray(new Integer[0]);
+        final CharSequence[] labels = new CharSequence[qs.length];
+        int checked = 0;
+        for (int i = 0; i < qs.length; i++) {
+            int q = qs[i];
+            String tag = (q >= 720) ? " (HD)" : (q <= 144 ? " (Saver)" : "");
+            labels[i] = q + "p" + tag;
+            if (q == prefQuality) checked = i;
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK);
+        b.setTitle("Select Video Quality");
+        b.setSingleChoiceItems(labels, checked, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                dialog.dismiss();
+                int picked = qs[which];
+                if (picked == prefQuality) return;
+                try {
+                    if (mpVideo != null && vidPrepared) resumeSeekMs = mpVideo.getCurrentPosition();
+                } catch (Exception ignored) {}
+                prefQuality = picked;
+                Toast.makeText(PlayerActivity.this, "Switching to " + prefQuality + "p", Toast.LENGTH_SHORT).show();
+                startCurrentVideo();
+            }
+        });
+        b.setNegativeButton("Cancel", null);
+        b.show();
     }
 
-    private void toggleExpand() {
-        expanded = !expanded;
-        int boxH = expanded ? 196 : 136;
-        videoFrame.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, boxH));
-        btnZoom.setText(expanded ? "Fit" : "Zoom");
-        ui.post(new Runnable() { @Override public void run() { fitSurface(); } });
-        flashToast(expanded ? "Expanded" : "Compact");
+    private void applyFullscreenMode(int mode) {
+        fsMode = mode;
+        boolean full = (fsMode != 0);
+        metaBox.setVisibility(full ? View.GONE : View.VISIBLE);
+        relList.setVisibility(full ? View.GONE : View.VISIBLE);
+        footTv.setVisibility(full ? View.GONE : View.VISIBLE);
+
+        View decor = getWindow().getDecorView();
+        if (full) {
+            decor.setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            );
+            videoFrame.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            videoFrame.requestFocus();
+        } else {
+            decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+            videoFrame.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 132));
+        }
+        styleVideoBorder(!full && videoFrame.hasFocus());
+        btnFull.setText(full ? "Exit" : "Full");
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                fitTexture();
+                updateHudRotation();
+            }
+        });
+
+        if (fsMode == 1) flashToast("Full Land (-90) | 2:Flip");
+        else if (fsMode == 3) flashToast("Full Land (+90) | 2:Flip");
+        else if (fsMode == 2) flashToast("Full Vert | 2:Rotate");
+        else flashToast("Compact View");
     }
 
-    private void fitSurface() {
+    private void toggleFullscreen() {
+        if (fsMode != 0) {
+            applyFullscreenMode(0);
+        } else {
+            // Auto pick landscape for widescreen 16:9 videos, vertical for 9:16 portrait videos
+            applyFullscreenMode(videoW >= videoH ? 1 : 2);
+        }
+    }
+
+    private void rotateFullscreen() {
+        if (fsMode == 0) {
+            applyFullscreenMode(1);
+        } else if (fsMode == 1) {
+            applyFullscreenMode(3);
+        } else if (fsMode == 3) {
+            applyFullscreenMode(2);
+        } else {
+            applyFullscreenMode(1);
+        }
+    }
+
+    private void updateHudRotation() {
         int bw = videoFrame.getWidth();
         int bh = videoFrame.getHeight();
         if (bw <= 0) bw = 240;
-        if (bh <= 0) bh = expanded ? 196 : 136;
-        float va = (float) videoW / (float) Math.max(1, videoH);
-        int sw = bw;
-        int sh = Math.round(bw / va);
-        if (sh > bh) {
-            sh = bh;
-            sw = Math.round(bh * va);
+        if (bh <= 0) bh = (fsMode != 0) ? 320 : 136;
+        if (fsMode == 1 || fsMode == 3) {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(bh, bw);
+            lp.gravity = Gravity.CENTER;
+            hudBar.setLayoutParams(lp);
+            hudBar.setRotation(fsMode == 1 ? -90f : 90f);
+        } else {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            lp.gravity = Gravity.CENTER;
+            hudBar.setLayoutParams(lp);
+            hudBar.setRotation(0f);
         }
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(Math.max(40, sw), Math.max(40, sh));
-        lp.gravity = Gravity.CENTER;
-        surfaceView.setLayoutParams(lp);
+    }
+
+    private void fitTexture() {
+        int vw = videoFrame.getWidth();
+        int vh = videoFrame.getHeight();
+        if (vw <= 0 || vh <= 0) {
+            vw = textureView.getWidth();
+            vh = textureView.getHeight();
+        }
+        if (vw <= 0 || vh <= 0) return;
+        float deg = (fsMode == 1) ? -90f : (fsMode == 3 ? 90f : 0f);
+        int availW = (fsMode == 1 || fsMode == 3) ? vh : vw;
+        int availH = (fsMode == 1 || fsMode == 3) ? vw : vh;
+        float scale = Math.min((float) availW / (float) Math.max(1, videoW), (float) availH / (float) Math.max(1, videoH));
+        float drawW = videoW * scale;
+        float drawH = videoH * scale;
+        Matrix m = new Matrix();
+        m.setScale(drawW / vw, drawH / vh, vw / 2f, vh / 2f);
+        if (deg != 0f) {
+            m.postRotate(deg, vw / 2f, vh / 2f);
+        }
+        textureView.setTransform(m);
+        textureView.invalidate();
     }
 
     private void doToggleSave() {
@@ -2252,16 +2504,28 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                 progBar.setProgress((int) Math.min(1000L, Math.max(0L, (pos * 1000L) / dur)));
                 hudTime.setText(fmtMs(pos) + " / " + fmtMs(dur));
             }
-            // Keep audio synchronized within 280ms
-            if (!muxedMode && mpAudio != null && audPrepared && wantPlay && !vidBuffering && !audBuffering && mpVideo.isPlaying()) {
+            long now = System.currentTimeMillis();
+            if (!muxedMode && mpAudio != null && audPrepared && wantPlay && mpVideo.isPlaying() && (now - lastSyncSeekAt) > 3500L) {
                 int ap = mpAudio.getCurrentPosition();
-                if (Math.abs(pos - ap) > 280) {
+                int drift = pos - ap;
+                if (Math.abs(drift) > 2500 && (now - lastSyncSeekAt) > 8000L) {
+                    lastSyncSeekAt = now;
                     mpAudio.seekTo(pos);
+                    Log.i(TAG, "Large drift sync seekTo=" + pos + " ap=" + ap);
+                } else if (Build.VERSION.SDK_INT >= 23) {
+                    try {
+                        float targetSpd = 1.0f;
+                        if (drift > 450) targetSpd = 1.04f;
+                        else if (drift < -450) targetSpd = 0.96f;
+                        PlaybackParams pp = mpAudio.getPlaybackParams();
+                        if (pp != null && Math.abs(pp.getSpeed() - targetSpd) > 0.01f) {
+                            pp.setSpeed(targetSpd);
+                            mpAudio.setPlaybackParams(pp);
+                        }
+                    } catch (Exception ignored) {}
                 }
             }
-            if (wantPlay && !videoFrame.hasFocus() && System.currentTimeMillis() > hideHudAt && hudToast.getText().length() == 0) {
-                hudBar.setVisibility(View.GONE);
-            } else if (wantPlay && videoFrame.hasFocus() && System.currentTimeMillis() > hideHudAt && hudToast.getText().length() == 0) {
+            if (wantPlay && now > hideHudAt && hudToast.getText().length() == 0) {
                 hudBar.setVisibility(View.GONE);
             }
         } catch (Exception ignored) {}
@@ -2299,28 +2563,106 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     @Override
-    public void surfaceCreated(SurfaceHolder holder) {
-        surfReady = true;
+    public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+        if (videoSurface != null) videoSurface.release();
+        videoSurface = new Surface(surface);
         if (mpVideo != null) {
-            try { mpVideo.setDisplay(holder); } catch (Exception ignored) {}
+            try { mpVideo.setSurface(videoSurface); } catch (Exception ignored) {}
+        }
+        fitTexture();
+        updateHudRotation();
+    }
+
+    @Override
+    public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+        fitTexture();
+        updateHudRotation();
+    }
+
+    @Override
+    public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+        if (mpVideo != null) {
+            try { mpVideo.setSurface(null); } catch (Exception ignored) {}
+        }
+        if (videoSurface != null) {
+            videoSurface.release();
+            videoSurface = null;
+        }
+        return true;
+    }
+
+    @Override
+    public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
+
+    @Override
+    public void onSensorChanged(SensorEvent event) {
+        if (event == null || event.sensor.getType() != Sensor.TYPE_ACCELEROMETER) return;
+        long now = System.currentTimeMillis();
+        if (now - lastSensorFlip < 1200L) return;
+        float ax = event.values[0];
+        float ay = event.values[1];
+        if (Math.abs(ax) > 6.5f && Math.abs(ay) < 4.0f) {
+            int wantMode = (ax > 0) ? 1 : 3;
+            if (fsMode != wantMode) {
+                lastSensorFlip = now;
+                applyFullscreenMode(wantMode);
+            }
+        } else if (fsMode != 0 && ay > 7.5f && Math.abs(ax) < 3.5f) {
+            lastSensorFlip = now;
+            applyFullscreenMode(0);
         }
     }
 
     @Override
-    public void surfaceChanged(SurfaceHolder holder, int f, int w, int h) {}
-
-    @Override
-    public void surfaceDestroyed(SurfaceHolder holder) {
-        surfReady = false;
-        if (mpVideo != null) {
-            try { mpVideo.setDisplay(null); } catch (Exception ignored) {}
-        }
-    }
+    public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
         if (ev.getAction() == KeyEvent.ACTION_DOWN) {
             int kc = ev.getKeyCode();
+            // Always handle 1 = Volume Down, 3 = Volume Up during video playback
+            if (kc == KeyEvent.KEYCODE_1) { adjustVol(-1); return true; }
+            if (kc == KeyEvent.KEYCODE_3) { adjustVol(1); return true; }
+            if (kc == KeyEvent.KEYCODE_POUND) { toggleFullscreen(); return true; }
+            if (kc == KeyEvent.KEYCODE_0) { cycleQuality(); return true; }
+            if (kc == KeyEvent.KEYCODE_7) { playPrev(); return true; }
+            if (kc == KeyEvent.KEYCODE_9) { playNext(); return true; }
+            if (kc == KeyEvent.KEYCODE_STAR) { doToggleSave(); return true; }
+
+            if (fsMode != 0) {
+                if (kc == KeyEvent.KEYCODE_BACK) {
+                    applyFullscreenMode(0);
+                    return true;
+                }
+                if (kc == KeyEvent.KEYCODE_2) {
+                    rotateFullscreen();
+                    return true;
+                }
+                if (kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER) {
+                    togglePlayPause();
+                    return true;
+                }
+                if (fsMode == 2) {
+                    // Vertical Fullscreen: Up/Down = Volume, Left/Right = Seek
+                    if (kc == KeyEvent.KEYCODE_DPAD_UP) { adjustVol(1); return true; }
+                    if (kc == KeyEvent.KEYCODE_DPAD_DOWN) { adjustVol(-1); return true; }
+                    if (kc == KeyEvent.KEYCODE_DPAD_LEFT) { seekBy(-10000); return true; }
+                    if (kc == KeyEvent.KEYCODE_DPAD_RIGHT) { seekBy(10000); return true; }
+                } else if (fsMode == 1) {
+                    // Landscape CCW (-90, keypad right): Up/Down = Seek -/+10s, Right/Left = Vol Up/Down
+                    if (kc == KeyEvent.KEYCODE_DPAD_UP) { seekBy(-10000); return true; }
+                    if (kc == KeyEvent.KEYCODE_DPAD_DOWN) { seekBy(10000); return true; }
+                    if (kc == KeyEvent.KEYCODE_DPAD_RIGHT) { adjustVol(1); return true; }
+                    if (kc == KeyEvent.KEYCODE_DPAD_LEFT) { adjustVol(-1); return true; }
+                } else if (fsMode == 3) {
+                    // Landscape CW (+90, keypad left): Down/Up = Seek -/+10s, Left/Right = Vol Up/Down
+                    if (kc == KeyEvent.KEYCODE_DPAD_DOWN) { seekBy(-10000); return true; }
+                    if (kc == KeyEvent.KEYCODE_DPAD_UP) { seekBy(10000); return true; }
+                    if (kc == KeyEvent.KEYCODE_DPAD_LEFT) { adjustVol(1); return true; }
+                    if (kc == KeyEvent.KEYCODE_DPAD_RIGHT) { adjustVol(-1); return true; }
+                }
+            }
+
             if (getCurrentFocus() == videoFrame) {
                 if (kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER) {
                     togglePlayPause();
@@ -2335,19 +2677,23 @@ public class PlayerActivity extends Activity implements SurfaceHolder.Callback {
                     return true;
                 }
             }
-            if (kc == KeyEvent.KEYCODE_1) { playPrev(); return true; }
-            if (kc == KeyEvent.KEYCODE_3) { playNext(); return true; }
-            if (kc == KeyEvent.KEYCODE_0) { cycleQuality(); return true; }
-            if (kc == KeyEvent.KEYCODE_POUND) { toggleExpand(); return true; }
-            if (kc == KeyEvent.KEYCODE_STAR) { doToggleSave(); return true; }
             if (kc == KeyEvent.KEYCODE_MENU) { showHudTemp(); btnPlay.requestFocus(); return true; }
         }
         return super.dispatchKeyEvent(ev);
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (sensorMgr != null && accelSensor != null) {
+            sensorMgr.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_UI);
+        }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
+        if (sensorMgr != null) sensorMgr.unregisterListener(this);
         if (wantPlay) togglePlayPause();
     }
 

@@ -348,8 +348,13 @@ static void trigger_red_short(void) {
 
 static void trigger_keyguard_check_and_unlock(char replay_ch) {
     if (fork_child_clean() != 0) return;
-    if (cmd_contains("dumpsys window policy 2>/dev/null", "mShowingLockscreen=true")) {
-        (void)system("input swipe 120 290 120 40 240 >/dev/null 2>&1");
+    if (cmd_contains("service call window 48 2>/dev/null", "00000001") ||
+        cmd_contains("dumpsys window policy 2>/dev/null", "mShowingLockscreen=true")) {
+        (void)system("service call window 51 >/dev/null 2>&1");
+        usleep(80000);
+        if (cmd_contains("service call window 48 2>/dev/null", "00000001")) {
+            (void)system("input swipe 120 290 120 40 240 >/dev/null 2>&1");
+        }
         notify_parent('U');
     } else {
         notify_parent(replay_ch);
@@ -399,7 +404,9 @@ int main(void) {
     int kg_hint = 1;
     int kg_unlocking = 0;
     uint64_t kg_unlock_ms = 0;
+    uint64_t last_wake_ms = 0;
     uint64_t last_key_ms = now_ms();
+    uint8_t skip_rel[1024] = {0};
     int dir_up = 0, dir_dn = 0, dir_lt = 0, dir_rt = 0;
     int move_ticks = 0;
     uint64_t last_tick_ms = 0;
@@ -511,22 +518,32 @@ int main(void) {
                     }
                     last_key_ms = t;
 
+                    if (!v && c < 1024 && skip_rel[c]) {
+                        skip_rel[c] = 0;
+                        continue;
+                    }
+                    if (!is_screen_on()) {
+                        if (v) {
+                            if (c < 1024) skip_rel[c] = 1;
+                            shade_state = 0;
+                            vol_mode = 0;
+                            kg_hint = 1;
+                            kg_unlocking = 0;
+                            if ((t - last_wake_ms) >= 900ULL) {
+                                last_wake_ms = t;
+                                tap_key(KEY_POWER);
+                            }
+                        }
+                        continue;
+                    }
+
                     if (c == KEY_POWER) {
                         if (v && !red_down) {
                             red_down = 1;
                             red_down_ms = t;
                             red_home_sent = 0;
                             red_menu_sent = 0;
-                            if (!is_screen_on()) {
-                                red_wake = 1;
-                                shade_state = 0;
-                                vol_mode = 0;
-                                kg_hint = 1;
-                                kg_unlocking = 0;
-                                tap_key(KEY_POWER);
-                            } else {
-                                red_wake = 0;
-                            }
+                            red_wake = 0;
                         } else if (!v && red_down) {
                             if (red_menu_sent) {
                                 emit_key(KEY_POWER, 0);

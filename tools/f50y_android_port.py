@@ -44,6 +44,8 @@ DONOR_BOOT = os.path.join(ROOT_DIR, "custom", "donors", "jalebi_unpacked", "boot
 DONOR_FILE_CONTEXTS = os.path.join(ROOT_DIR, "custom", "donors", "jalebi_unpacked", "file_contexts")
 VINPUT_BIN = os.path.join(ROOT_DIR, "custom", "f50y_vinput")
 KEYD_BIN = os.path.join(ROOT_DIR, "custom", "f50y_keyd")
+NFCD_BIN = os.path.join(ROOT_DIR, "custom", "f50y_nfcd")
+CLOUDD_BIN = os.path.join(ROOT_DIR, "custom", "f50y_cloudd")
 SFHOOK_BIN = os.path.join(ROOT_DIR, "custom", "f50y_sfhook.bin")
 SFHOOK_MAKE_VA = 0x45000
 SFHOOK_SWAP_VA = 0x451E4
@@ -654,7 +656,7 @@ key 114     VOLUME_DOWN
 key 115     VOLUME_UP
 key 116     POWER       WAKE
 key 139     MENU
-key 143     WAKEUP
+key 143     WAKEUP      WAKE
 key 158     BACK
 key 227     STAR
 key 228     POUND
@@ -686,6 +688,8 @@ FIRST_BOOT_SH = """#!/system/bin/sh
 # Also ensure f50y_keyd, IST timezone, and TCP ADB :5555 are active cleanly.
 (
   [ -x /system/xbin/f50y_keyd ] && ! pidof f50y_keyd >/dev/null 2>&1 && /system/xbin/f50y_keyd >/dev/null 2>&1 &
+  [ -x /system/xbin/f50y_nfcd ] && ! pidof f50y_nfcd >/dev/null 2>&1 && /system/xbin/f50y_nfcd --daemon >/dev/null 2>&1 &
+  [ -x /system/xbin/f50y_cloudd ] && ! pidof f50y_cloudd >/dev/null 2>&1 && /system/xbin/f50y_cloudd --daemon >/dev/null 2>&1 &
   setprop dalvik.vm.dex2oat-filter interpret-only 2>/dev/null || true
   setprop persist.sys.timezone Asia/Kolkata 2>/dev/null || true
   setprop service.adb.tcp.port 5555 2>/dev/null || true
@@ -736,6 +740,8 @@ if [ ! -f /data/.f50y_android_init ]; then
         settings put secure bluetooth_name "F50Y"
         pm enable com.android.bluetooth 2>/dev/null || true
         settings put global bluetooth_on 1
+        settings put global policy_control "immersive.navigation=*"
+        settings put secure immersive_mode_confirmations confirmed
         settings put secure lockscreen.disabled 0
         settings put secure lock_screen_lock_after_timeout 0
         settings put secure lockscreen.power_button_instantly_locks 1
@@ -748,9 +754,11 @@ if [ ! -f /data/.f50y_android_init ]; then
         pm grant com.f50y.launcher android.permission.CALL_PHONE 2>/dev/null || true
         pm grant com.f50y.launcher android.permission.READ_CONTACTS 2>/dev/null || true
         pm grant com.convx.music android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true
-        if [ -f /system/etc/f50y_apks/YouTube.apk ]; then
-          pm install -r /system/etc/f50y_apks/YouTube.apk >/dev/null 2>&1 || true
-        fi
+        for apk_extra in YouTube.apk F50YNfc.apk F50YCloud.apk; do
+          if [ -f "/system/etc/f50y_apks/$apk_extra" ]; then
+            pm install -r "/system/etc/f50y_apks/$apk_extra" >/dev/null 2>&1 || true
+          fi
+        done
         ime enable com.f50y.ime/.F50YKeyIME
         ime set com.f50y.ime/.F50YKeyIME
         touch /data/.f50y_android_init
@@ -1000,6 +1008,10 @@ def build_system_tar(launcher_apk: str, ime_apk: str) -> str:
         put_file("xbin/f50y_vinput", open(VINPUT_BIN, "rb").read(), 0o755)
     if os.path.isfile(KEYD_BIN):
         put_file("xbin/f50y_keyd", open(KEYD_BIN, "rb").read(), 0o755)
+    if os.path.isfile(NFCD_BIN):
+        put_file("xbin/f50y_nfcd", open(NFCD_BIN, "rb").read(), 0o755)
+    if os.path.isfile(CLOUDD_BIN):
+        put_file("xbin/f50y_cloudd", open(CLOUDD_BIN, "rb").read(), 0o755)
     for app_name in ("AuroraStore", "Lightning"):
         apk_p = os.path.join(APPS_DIR, f"{app_name}.apk")
         if os.path.isfile(apk_p):
@@ -1007,9 +1019,10 @@ def build_system_tar(launcher_apk: str, ime_apk: str) -> str:
     convx_apk = os.path.join(ROOT_DIR, "custom", "android_apps_build", "ConvxMusic.apk")
     if os.path.isfile(convx_apk):
         put_file("app/ConvxMusic/ConvxMusic.apk", open(convx_apk, "rb").read(), 0o644)
-    yt_apk = os.path.join(ROOT_DIR, "custom", "android_apps_build", "YouTube.apk")
-    if os.path.isfile(yt_apk):
-        put_file("etc/f50y_apks/YouTube.apk", open(yt_apk, "rb").read(), 0o644)
+    for extra_apk in ("YouTube.apk", "F50YNfc.apk", "F50YCloud.apk"):
+        apk_p = os.path.join(ROOT_DIR, "custom", "android_apps_build", extra_apk)
+        if os.path.isfile(apk_p):
+            put_file(f"etc/f50y_apks/{extra_apk}", open(apk_p, "rb").read(), 0o644)
 
     put_dir("lost+found", 0o700)
 

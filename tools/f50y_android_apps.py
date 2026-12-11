@@ -2155,6 +2155,16 @@ def build_youtube() -> str:
     return f50y_youtube_app.build_youtube_apk(compile_apk)
 
 
+def build_nfc() -> str:
+    import f50y_nfc_app
+    return f50y_nfc_app.build_nfc_apk(compile_apk)
+
+
+def build_cloud() -> str:
+    import f50y_cloud_app
+    return f50y_cloud_app.build_cloud_apk(compile_apk)
+
+
 def build_all() -> tuple[str, str]:
     l_apk = compile_apk(
         "F50YLauncher",
@@ -2176,6 +2186,8 @@ def build_all() -> tuple[str, str]:
     )
     build_convx()
     build_youtube()
+    build_nfc()
+    build_cloud()
     return l_apk, i_apk
 
 
