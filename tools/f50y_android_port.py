@@ -727,18 +727,20 @@ if [ ! -f /data/.f50y_android_init ]; then
         content insert --uri content://cmsettings/system --bind name:s:qs_quick_pulldown --bind value:i:1 >/dev/null 2>&1 || true
         settings delete global policy_control >/dev/null 2>&1 || true
         settings put global adb_enabled 1
-        settings put global stay_on_while_plugged_in 3
+        settings put global stay_on_while_plugged_in 0
         settings put global wifi_sleep_policy 2
         settings put global auto_time 1
         settings put global auto_time_zone 1
-        settings put system screen_off_timeout 120000
+        settings put system screen_off_timeout 30000
         settings put system end_button_behavior 0
         settings put secure bluetooth_name "F50Y"
         pm enable com.android.bluetooth 2>/dev/null || true
         settings put global bluetooth_on 1
-        settings put secure lockscreen.disabled 1
+        settings put secure lockscreen.disabled 0
+        settings put secure lock_screen_lock_after_timeout 0
+        settings put secure lockscreen.power_button_instantly_locks 1
         if [ -f /data/system/locksettings.db ] && [ -x /system/xbin/sqlite3 ]; then
-          /system/xbin/sqlite3 /data/system/locksettings.db "INSERT OR REPLACE INTO locksettings(name,user,value) VALUES('lockscreen.disabled',0,'1');" 2>/dev/null || true
+          /system/xbin/sqlite3 /data/system/locksettings.db "DELETE FROM locksettings WHERE name IN ('lockscreen.disabled','lock_screen_lock_after_timeout','lockscreen.power_button_instantly_locks'); INSERT INTO locksettings(name,user,value) VALUES('lockscreen.disabled',0,'0'),('lock_screen_lock_after_timeout',0,'0'),('lockscreen.power_button_instantly_locks',0,'1');" 2>/dev/null || true
         fi
         for p in CAMERA RECORD_AUDIO WRITE_EXTERNAL_STORAGE READ_EXTERNAL_STORAGE ACCESS_FINE_LOCATION; do
           pm grant org.cyanogenmod.snap android.permission.$p 2>/dev/null || true

@@ -2,7 +2,7 @@
 
 Genuine **Android 6.0.1 (`CyanogenMod 13 / armeabi-v7a`)** port, **F50Y DroidOS 1.0**, pure-Python Qualcomm **EDL 9008** (`Sahara` + `Firehose`) backup/flasher, and **Alpine Linux 3.20** toolkit for the **LYF F50Y / JioPhone F50Y** (`Qualcomm MSM8909`, `armv7l`, Linux `3.10.49`).
 
-> **Highlights:** Native `240x320` **RGB565** hardware LCD support (zero stripes), **Hardware `scrcpy` & `screenrecord` (`RGBA_8888` VirtualDisplay GPU FBO hook)**, **Borderless Home Screen & 3x4 App Menu (`F50YLauncher` v4)** with **Live Music Controls below the Clock**, **Convx Music (`YouTube Music + Offline MP3`)**, **Custom D-Pad Recents Manager (`[X]` close per-app & Close All)**, **Bluetooth** (`CM13` Bluedroid HAL), **Wi-Fi**, **Camera (`Snap` + `Gallery2`)**, **WebView Browser (`Lightning`)**, **Aurora Store**, **T9 Keypad IME (`F50YKeyIME`)**, **Smart Keypad & Mouse Cursor Daemon (`f50y_keyd`)**, **Wireless ADB (`:5555`)**, and **F50Y Web Monitor & Live Cast**.
+> **Highlights:** Native `240x320` **RGB565** hardware LCD support (zero stripes), **Hardware `scrcpy` & `screenrecord` (`RGBA_8888` VirtualDisplay GPU FBO hook)**, **30s Auto-Lock + Genuine Android Swipe Lock Screen** (`OK` / `Up` keypad unlock), **Borderless Home Screen & 3x4 App Menu (`F50YLauncher` v4)** with **Live Music Controls below the Clock**, **Convx Music (`YouTube Music + Offline MP3`)**, **Custom D-Pad Recents Manager (`[X]` close per-app & Close All)**, **Bluetooth** (`CM13` Bluedroid HAL), **Wi-Fi**, **Camera (`Snap` + `Gallery2`)**, **WebView Browser (`Lightning`)**, **Aurora Store**, **T9 Keypad IME (`F50YKeyIME`)**, **Smart Keypad & Mouse Cursor Daemon (`f50y_keyd`)**, **Wireless ADB (`:5555`)**, and **F50Y Web Monitor & Live Cast**.
 
 ---
 
@@ -34,9 +34,10 @@ Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`,
 - **SoftKeymaster & Location Fixes:** Excludes QSEE `keystore.msm8909.so` / `gatekeeper.msm8909.so` / `keystore.qcom.so` (clean fallback to `keystore.default.so`) and omits incompatible `com.qualcomm.location` glue, plus disables mismatched `dpmd`/`ppd` loops.
 - **Smart Keypad & Mouse Cursor Daemon (`tools/f50y_keyd.c`):**
   - **Red / End / Power button (`116`):**
-    - Screen **OFF** -> instant Wake / Unlock
+    - Screen **OFF** -> Wakes to **Swipe Lock Screen** (auto-locks after `30s` inactivity even while charging)
+    - On **Lock Screen** -> Tap **OK** or **D-Pad Up** to swipe unlock; tap **Red** again to sleep
     - Short tap while **typing (keyboard open)** -> **Backspace (`DEL`)**
-    - Short tap on **Home Screen** -> **Lock Screen** (tap Red again to Unlock)
+    - Short tap on **Home Screen** -> **Lock Screen** (`KEY_POWER`)
     - Short tap inside **any other app / menu** -> **End Call / Back**
     - Hold **`3s` anywhere** -> **Instant Home** (`KEY_HOME` fires at 3.0s without needing release)
     - Hold **`5s` anywhere** -> **Power Menu** (`Power off / Reboot / Airplane mode`)

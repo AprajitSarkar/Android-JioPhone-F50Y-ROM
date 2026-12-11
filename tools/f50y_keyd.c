@@ -8,11 +8,13 @@
  *
  * Key behavior:
  *   - Red / End / Power key (116):
- *       * Screen OFF -> instant Wake / Unlock (KEY_POWER pulse)
- *       * Short tap (<1100ms):
+ *       * Screen OFF -> instant Wake to Lock Screen (KEY_POWER pulse)
+ *       * Short tap (<1400ms):
+ *           - On Lock Screen (mShowingLockscreen=true) -> Lock / Sleep (KEY_POWER pulse)
  *           - Keyboard / IME open (mInputShown=true) -> Backspace (KEY_BACKSPACE)
  *           - On Home Screen (LauncherActivity) -> Lock screen (KEY_POWER pulse)
  *           - In any other app / menu -> End Call / Back (KEY_ENDCALL + KEY_BACK)
+ *   - OK / D-Pad Up on Swipe Lock Screen -> Auto-swipe up to unlock (when not in mouse/vol/shade mode)
  *       * Hold 3.0s -> Instantly triggers KEY_HOME at 3000ms (no need to release)
  *       * Hold 5.0s -> Triggers Power Menu (holds KEY_POWER from 4500ms)
  *   - Soft Left / Top-Left (139):
@@ -285,9 +287,11 @@ static void trigger_vol_dialog_check(void) {
 
 static void trigger_red_short(void) {
     if (fork_child_clean() != 0) return;
+    int lock_shown = 0;
     int ime_shown = 0;
     int on_home = 0;
     FILE *fp = popen(
+        "dumpsys window policy 2>/dev/null | grep -E 'mShowingLockscreen='; "
         "dumpsys input_method 2>/dev/null | grep -E 'mInputShown='; "
         "dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus=|InputMethod'",
         "r"
@@ -296,6 +300,9 @@ static void trigger_red_short(void) {
         char line[512];
         int in_ime_win = 0;
         while (fgets(line, sizeof(line), fp)) {
+            if (strstr(line, "mShowingLockscreen=true")) {
+                lock_shown = 1;
+            }
             if (strstr(line, "mInputShown=true")) {
                 ime_shown = 1;
             }
@@ -313,12 +320,25 @@ static void trigger_red_short(void) {
         pclose(fp);
     }
 
-    if (ime_shown) {
+    if (lock_shown) {
+        notify_parent('P');
+    } else if (ime_shown) {
         notify_parent('B');
     } else if (on_home) {
         notify_parent('P');
     } else {
         notify_parent('E');
+    }
+    _exit(0);
+}
+
+static void trigger_keyguard_check_and_unlock(char replay_ch) {
+    if (fork_child_clean() != 0) return;
+    if (cmd_contains("dumpsys window policy 2>/dev/null", "mShowingLockscreen=true")) {
+        (void)system("input swipe 120 290 120 40 280 >/dev/null 2>&1");
+        notify_parent('U');
+    } else {
+        notify_parent(replay_ch);
     }
     _exit(0);
 }
@@ -353,6 +373,10 @@ int main(void) {
     int shade_state = 0; /* 0=closed, 1=notif, 2=qs */
     int vol_mode = 0;
     uint64_t vol_until_ms = 0;
+    int kg_hint = 1;
+    int kg_unlocking = 0;
+    uint64_t kg_unlock_ms = 0;
+    uint64_t last_key_ms = now_ms();
     int dir_up = 0, dir_dn = 0, dir_lt = 0, dir_rt = 0;
     int move_ticks = 0;
     uint64_t last_tick_ms = 0;
@@ -376,7 +400,7 @@ int main(void) {
     struct pollfd pfds[9];
     while (g_running) {
         int any_dir = mouse_mode && (dir_up || dir_dn || dir_lt || dir_rt);
-        int any_timer = red_down || sleft_down || sright_down || star_down || pound_down || vol_mode;
+        int any_timer = red_down || sleft_down || sright_down || star_down || pound_down || vol_mode || kg_unlocking;
         int timeout_ms = any_dir ? 16 : (any_timer ? 40 : -1);
 
         int nfds = 0;
@@ -423,7 +447,20 @@ int main(void) {
                     } else if (msg[mi] == 'P') {
                         shade_state = 0;
                         vol_mode = 0;
+                        kg_hint = 1;
+                        kg_unlocking = 0;
                         tap_key(KEY_POWER);
+                    } else if (msg[mi] == 'U') {
+                        kg_hint = 0;
+                        kg_unlocking = 0;
+                    } else if (msg[mi] == 'K') {
+                        kg_hint = 0;
+                        kg_unlocking = 0;
+                        tap_key(KEY_OK);
+                    } else if (msg[mi] == 'W') {
+                        kg_hint = 0;
+                        kg_unlocking = 0;
+                        tap_key(KEY_UP);
                     } else if (msg[mi] == 'E') {
                         shade_state = 0;
                         vol_mode = 0;
@@ -442,6 +479,10 @@ int main(void) {
                     if (ev.type != EV_KEY || ev.value == 2) continue;
                     uint16_t c = ev.code;
                     int v = ev.value ? 1 : 0;
+                    if ((t - last_key_ms) >= 25000ULL) {
+                        kg_hint = 1;
+                    }
+                    last_key_ms = t;
 
                     if (c == KEY_POWER) {
                         if (v && !red_down) {
@@ -451,6 +492,10 @@ int main(void) {
                             red_menu_sent = 0;
                             if (!is_screen_on()) {
                                 red_wake = 1;
+                                shade_state = 0;
+                                vol_mode = 0;
+                                kg_hint = 1;
+                                kg_unlocking = 0;
                                 tap_key(KEY_POWER);
                             } else {
                                 red_wake = 0;
@@ -546,6 +591,12 @@ int main(void) {
                         }
                     } else if (mouse_mode && c == KEY_OK) {
                         emit_btn(BTN_LEFT, v);
+                    } else if (kg_hint && !vol_mode && !mouse_mode && !shade_state && (c == KEY_OK || c == KEY_UP)) {
+                        if (v && !kg_unlocking) {
+                            kg_unlocking = 1;
+                            kg_unlock_ms = t;
+                            trigger_keyguard_check_and_unlock(c == KEY_OK ? 'K' : 'W');
+                        }
                     } else {
                         emit_key(c, v);
                         if (v && c == KEY_OK && shade_state) {
@@ -557,6 +608,9 @@ int main(void) {
         }
 
         // Long-press timers
+        if (kg_unlocking && (t - kg_unlock_ms) >= 4000ULL) {
+            kg_unlocking = 0;
+        }
         if (red_down && !red_wake && !red_home_sent && (t - red_down_ms) >= 3000ULL) {
             red_home_sent = 1;
             vol_mode = 0;
