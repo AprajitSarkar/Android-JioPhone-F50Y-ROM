@@ -5,6 +5,8 @@ firmware/
 # Generated disk images, unpacked dumps, and runtime artifacts
 custom/*.img
 custom/overlay_system/
+custom/droidos_overlay/
+custom/alpine-*
 custom/stock_boot_unpack/
 custom/stock_system_inspect/
 custom/userdata_*.json

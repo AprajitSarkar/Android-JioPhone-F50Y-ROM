@@ -1,8 +1,18 @@
-# LYF JioPhone F50Y (`MSM8909`) — EDL Toolkit, Root Boot Patcher & F50Y Unlocked Pro ROM
+# LYF JioPhone F50Y (`MSM8909`) — EDL Toolkit, F50Y DroidOS 1.0 & Alpine Linux 3.20
 
-Pure-Python reverse-engineering, Qualcomm **EDL 9008** (`Sahara` + `Firehose`) backup/flasher, `boot.img` root patcher, and **F50Y Unlocked Pro 2.5** custom ROM builder for the **LYF F50Y / JioPhone F50Y** (`Qualcomm MSM8909`, `X68N`, KaiOS 2.5 / Gonk over Linux `3.10.49`).
+Pure-Python reverse-engineering, Qualcomm **EDL 9008** (`Sahara` + `Firehose`) backup/flasher, `boot.img` root patcher, **F50Y Unlocked Pro 2.5**, and **F50Y DroidOS 1.0** (Android-style OS shell + native ARMv7 **Alpine Linux 3.20** environment) for the **LYF F50Y / JioPhone F50Y** (`Qualcomm MSM8909`, `X68N`, Linux `3.10.49`).
 
 > **Zero external flashing suites required:** Pure Python 3 + `pyserial` (plus Android `adb` for stage-2 `/system` overlay sync and DevTools deployment).
+
+---
+
+## Can You Run Stock Android (`AOSP` / APKs) or Other Phones' OS on F50Y?
+
+Measured directly on live hardware (`F50Y` + `/proc/config.gz`):
+
+- **Direct Stock Android / LineageOS / Other Phones' ROMs (`GerdaOS`, `F90M`, `F220B`):** **No prebuilt image exists**, and flashing another phone's firmware will soft-brick or fail display/keypad init due to different partition tables, `dt` LCD init sequences, and keypad matrices.
+- **Why Stock Android (`AOSP` APKs) isn't practical here:** F50Y ships with **no Android Java framework (`NO_FRAMEWORK`, no `app_process`, no `SurfaceFlinger`)**, only `415,356 kB` (`~405 MB`) RAM, `768.8 MB` `/system`, `959.0 MB` `/data`, a `240x320` non-touch framebuffer (`fb0`), and a hardware T9 `matrix_keypad` (kernel disables `CONFIG_SYSVIPC` and `CONFIG_FRAMEBUFFER_CONSOLE`).
+- **What we built instead (`F50Y DroidOS 1.0` + Native ARMv7 `Alpine Linux 3.20`):** Uses the working Qualcomm `3.10.49` BSP, modem/VoLTE stack, and display/keypad drivers while replacing the KaiOS shell & bootanimation with a new **Android-style `F50Y DroidOS 1.0` OS** + **on-device ARMv7 Alpine Linux 3.20.10** root userland (`/data/alpine`, `/system/xbin/alpine`, and Gecko Chrome runner `f50y.alpine.cmd` -> `f50y.alpine.out`).
 
 ---
 
@@ -20,13 +30,14 @@ Measured directly on live hardware (`F50Y`) and stock firmware dumps:
 
 ---
 
-## Features (`F50Y Unlocked Pro 2.5`)
+## Features (`F50Y DroidOS 1.0` & `F50Y Unlocked Pro 2.5`)
 
+- **Custom OS Shell (`F50Y DroidOS 1.0`):** Android-inspired dark-teal launcher (`launcher.gaiamobile.org`), custom DroidOS bootanimation (`240x320` `ZIP_STORED`), Material-style dock + 3-page app drawer + T9 instant dialer + Quick Settings + on-device Linux Terminal (`deviceinfo.os="F50Y DroidOS 1.0"`).
+- **Native ARMv7 Alpine Linux (`3.20.10`):** Extracts official `alpine-minirootfs-armv7` into `/data/alpine` with `/system/xbin/alpine` interactive root shell, `BusyBox v1.36.1`, `apk-tools 2.14.4`, and Chrome bridge `f50y.alpine.cmd` -> `f50y.alpine.out`.
 - **Persistent Root ADB + DevTools:** `uid=0(root)` ADB, `ro.secure=0`, `ro.debuggable=1`, `adb-devtools` enabled by default, lockscreen ADB dropout patched in `chrome/chrome/content/devtools/adb.js`, plus `adb_usb.ini` Qualcomm `0x05C6` (`PID_9039` `mtp,adb`) support.
 - **Tethering & Hotspot Unlocked:** Enables Wi-Fi Hotspot (`F50Y Hotspot`), USB Tethering, `tethering.dun.required=false`, and hidden Settings UI toggles (`dm.tethering.*.settings.ui="show"`).
 - **On-Device Sideloading (`F50Y Unlocker`):** Custom `app://f50y.unlocker.local` system app + `SettingsListener` backend (`f50y.install.zip`) enabling `.zip` & OmniSD app installs directly from device storage without PC.
 - **Debloated & Clean Telemetry:** Removes 15 preinstalled carrier bloat/ad apps (`jioads`, `jiocinema`, `jiogames`, etc.) and neutralizes `SalesTrackerService.js`.
-- **Visual Refresh:** Dark-cyan theme (`default_theme.gaiamobile.org`) + custom `F50Y Unlocked Pro` wallpaper (`deviceinfo.os="F50Y Unlocked Pro 2.5"`).
 
 ---
 
@@ -37,6 +48,7 @@ Measured directly on live hardware (`F50Y`) and stock firmware dumps:
 | `tools/f50y_edl.py` | Pure-Python Sahara + Firehose EDL 9008 GPT inspector, partition dumper, SHA-256 verified flasher, and safety allowlist |
 | `tools/f50y_boot_builder.py` | Pure-Python `boot.img` + `070701` CPIO unpack/patch/repack (`fstab` dm-verity removal, permissive SELinux, `/sbin/adbd` root patch) |
 | `tools/f50y_rom_builder.py` | Builds the `/system` custom ROM overlay (`omni.ja`, `settings.json`, `settings`/`system`/`default_theme` Gaia zips, `f50y.unlocker.local`) |
+| `tools/f50y_droidos_builder.py` | Builds & flashes **F50Y DroidOS 1.0** (`launcher.gaiamobile.org`, `bootanimation.zip`, `omni.ja` Alpine bridge, `/system/xbin/alpine`) |
 | `tools/f50y_app_installer.py` | DevTools socket (`listTabs` / `webappsActor` / `settingsActor`) client over USB ADB for app `.zip` install & live settings |
 | `tools/f50y_customize_one_shot.py` | End-to-end automated workflow: EDL `boot_unlocked.img` flash -> root ADB `/system` overlay push -> live DevTools verification |
 | `tools/f50y_ext4.py` | Pure-Python read-only EXT4 image inspector/extractor |
@@ -63,17 +75,15 @@ Measured directly on live hardware (`F50Y`) and stock firmware dumps:
    ```bash
    python tools/f50y_customize_one_shot.py --wait 600
    ```
-4. **Download & install curated open-source KaiOS `.zip` apps:**
+4. **Build, flash, and verify `F50Y DroidOS 1.0` + `Alpine Linux 3.20`:**
+   ```bash
+   python tools/f50y_droidos_builder.py --wait 600
+   python tools/f50y_droidos_builder.py --verify-only
+   ```
+5. **Download & install curated open-source KaiOS `.zip` apps:**
    ```bash
    python tools/f50y_fetch_apps.py --install --wait 60
    ```
-
----
-
-## Can You Run Full Android / KaiOS 3.0 on F50Y?
-
-- **Stock Android (`AOSP` / `ART` APKs):** F50Y ships with **no Android Java framework (`NO_FRAMEWORK`, no `app_process`, no `SurfaceFlinger`)**, only `~405 MB` usable RAM, an `800 MB` `/system` partition, a `240x320` non-touch LCD, and a hardware T9 `matrix_keypad`. Standard Android ROMs/APKs will not fit or work cleanly without heavy custom BSP compilation and D-pad IME workarounds.
-- **Other Phones' Custom ROMs (`GerdaOS`, JioPhone `F90M`/`F220B`):** Incompatible partition tables, `dt` display init sequences, and keypad matrices — do **not** flash firmware from other models.
 
 ---
 
