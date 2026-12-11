@@ -19,8 +19,8 @@ CONVX_ICON = os.path.join(ROOT_DIR, "custom", "assets", "convx_ic_launcher.png")
 CONVX_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.convx.music"
-    android:versionCode="1"
-    android:versionName="1.0-f50y">
+    android:versionCode="2"
+    android:versionName="2.0-f50y">
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="23" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -44,7 +44,14 @@ CONVX_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
         </activity>
         <service
             android:name=".ConvxService"
-            android:exported="false" />
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.convx.music.QUERY" />
+                <action android:name="com.convx.music.TOGGLE" />
+                <action android:name="com.convx.music.PREV" />
+                <action android:name="com.convx.music.NEXT" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>
 """
@@ -628,6 +635,8 @@ public class ConvxService extends Service {
     public static final String ACTION_PREV = "com.convx.music.PREV";
     public static final String ACTION_SEEK_REL = "com.convx.music.SEEK_REL";
     public static final String ACTION_STOP = "com.convx.music.STOP";
+    public static final String ACTION_QUERY = "com.convx.music.QUERY";
+    public static final String ACTION_STATE = "com.convx.music.STATE";
 
     public interface StateListener {
         void onStateChanged();
@@ -656,6 +665,7 @@ public class ConvxService extends Service {
     private volatile String activeStreamUrl = null;
     private ServerSocket proxyServer = null;
     private int proxyPort = 0;
+    private String lastBroadcastKey = "";
 
     private final AudioManager.OnAudioFocusChangeListener focusListener = new AudioManager.OnAudioFocusChangeListener() {
         @Override
@@ -958,8 +968,14 @@ public class ConvxService extends Service {
             isLoading = false;
             statusMessage = "Stopped";
             stopForeground(true);
+            broadcastState(true);
             notifyUi();
             stopSelf();
+        } else if (ACTION_QUERY.equals(act)) {
+            broadcastState(true);
+            if (!isPlaying && !isLoading && currentTrack() == null) {
+                stopSelf();
+            }
         }
         return START_NOT_STICKY;
     }
@@ -998,17 +1014,6 @@ public class ConvxService extends Service {
                             startMediaPlayer(t, gen, isRetry);
                         }
                     });
-                    // Fetch synced lyrics concurrently after resolving audio stream
-                    final List<ConvxInnertube.LyricLine> fetched = ConvxInnertube.fetchLyrics(t.title, t.artist);
-                    if (gen == playGeneration && !fetched.isEmpty()) {
-                        synchronized (lyrics) {
-                            lyrics.clear();
-                            lyrics.addAll(fetched);
-                        }
-                        mainH.post(new Runnable() {
-                            @Override public void run() { notifyUi(); }
-                        });
-                    }
                 } catch (final Exception e) {
                     if (gen != playGeneration) return;
                     mainH.post(new Runnable() {
@@ -1155,7 +1160,27 @@ public class ConvxService extends Service {
         startForeground(101, n);
     }
 
+    private void broadcastState(boolean force) {
+        try {
+            ConvxInnertube.Track t = currentTrack();
+            boolean hasTrack = (t != null);
+            String title = t != null ? t.title : "";
+            String artist = t != null ? t.artist : "";
+            String key = hasTrack + "|" + isPlaying + "|" + isLoading + "|" + title + "|" + artist;
+            if (!force && key.equals(lastBroadcastKey)) return;
+            lastBroadcastKey = key;
+            Intent b = new Intent(ACTION_STATE);
+            b.putExtra("hasTrack", hasTrack);
+            b.putExtra("playing", isPlaying);
+            b.putExtra("loading", isLoading);
+            b.putExtra("title", title);
+            b.putExtra("artist", artist);
+            sendBroadcast(b);
+        } catch (Exception ignored) {}
+    }
+
     private void notifyUi() {
+        broadcastState(false);
         StateListener l = listener;
         if (l != null) {
             try { l.onStateChanged(); } catch (Exception ignored) {}
@@ -1269,9 +1294,7 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
     private ProgressBar npProgress;
     private TextView npTime;
     private TextView npVol;
-    private TextView npLyricPrev;
-    private TextView npLyricCur;
-    private TextView npLyricNext;
+    private TextView npQueueInfo;
     private TextView btnPrev;
     private TextView btnPlay;
     private TextView btnNext;
@@ -1308,6 +1331,24 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
         brand.setTextSize(12.5f);
         brand.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.addView(brand, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView quickSearch = new TextView(this);
+        quickSearch.setText("Search");
+        quickSearch.setTextColor(Color.WHITE);
+        quickSearch.setTextSize(9.5f);
+        quickSearch.setTypeface(Typeface.DEFAULT_BOLD);
+        quickSearch.setPadding(6, 2, 6, 2);
+        GradientDrawable sBg = new GradientDrawable();
+        sBg.setColor(0xFF2C2C2E);
+        sBg.setCornerRadius(6f);
+        quickSearch.setBackground(sBg);
+        quickSearch.setClickable(true);
+        quickSearch.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { switchTab(TAB_SEARCH); }
+        });
+        LinearLayout.LayoutParams qslp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qslp.setMargins(0, 0, 6, 0);
+        hdr.addView(quickSearch, qslp);
 
         topStatus = new TextView(this);
         topStatus.setTextColor(0xFF98989D);
@@ -1468,7 +1509,7 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
         searchPane.addView(box);
 
         searchMsg = new TextView(this);
-        searchMsg.setText("Quick Picks (OK to browse) or type above:");
+        searchMsg.setText("Type song & press OK (Down: Quick Picks)");
         searchMsg.setTextColor(0xFF98989D);
         searchMsg.setTextSize(9.5f);
         searchMsg.setPadding(6, 1, 6, 3);
@@ -1610,44 +1651,26 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
         npVol.setPadding(0, 2, 0, 6);
         playerPane.addView(npVol);
 
-        // Live Synced Lyrics Box
-        LinearLayout lyrCard = new LinearLayout(this);
-        lyrCard.setOrientation(LinearLayout.VERTICAL);
-        lyrCard.setGravity(Gravity.CENTER_VERTICAL);
-        lyrCard.setPadding(8, 4, 8, 4);
-        GradientDrawable lbg = new GradientDrawable();
-        lbg.setColor(0xFF141416);
-        lbg.setCornerRadius(8f);
-        lyrCard.setBackground(lbg);
+        // Compact Queue / Up Next card (no lyrics)
+        LinearLayout infoCard = new LinearLayout(this);
+        infoCard.setOrientation(LinearLayout.VERTICAL);
+        infoCard.setGravity(Gravity.CENTER);
+        infoCard.setPadding(8, 6, 8, 6);
+        GradientDrawable ibg = new GradientDrawable();
+        ibg.setColor(0xFF141416);
+        ibg.setCornerRadius(8f);
+        infoCard.setBackground(ibg);
 
-        npLyricPrev = new TextView(this);
-        npLyricPrev.setTextColor(0xFF636366);
-        npLyricPrev.setTextSize(9.5f);
-        npLyricPrev.setGravity(Gravity.CENTER);
-        npLyricPrev.setSingleLine(true);
-        npLyricPrev.setEllipsize(TextUtils.TruncateAt.END);
-        lyrCard.addView(npLyricPrev);
+        npQueueInfo = new TextView(this);
+        npQueueInfo.setText("Up Next: Select a song from Home or Search");
+        npQueueInfo.setTextColor(0xFFD1D5DB);
+        npQueueInfo.setTextSize(10.5f);
+        npQueueInfo.setGravity(Gravity.CENTER);
+        npQueueInfo.setMaxLines(2);
+        npQueueInfo.setEllipsize(TextUtils.TruncateAt.END);
+        infoCard.addView(npQueueInfo);
 
-        npLyricCur = new TextView(this);
-        npLyricCur.setText("Lyrics appear here when available");
-        npLyricCur.setTextColor(Color.WHITE);
-        npLyricCur.setTextSize(11f);
-        npLyricCur.setTypeface(Typeface.DEFAULT_BOLD);
-        npLyricCur.setGravity(Gravity.CENTER);
-        npLyricCur.setMaxLines(2);
-        npLyricCur.setEllipsize(TextUtils.TruncateAt.END);
-        npLyricCur.setPadding(0, 2, 0, 2);
-        lyrCard.addView(npLyricCur);
-
-        npLyricNext = new TextView(this);
-        npLyricNext.setTextColor(0xFF636366);
-        npLyricNext.setTextSize(9.5f);
-        npLyricNext.setGravity(Gravity.CENTER);
-        npLyricNext.setSingleLine(true);
-        npLyricNext.setEllipsize(TextUtils.TruncateAt.END);
-        lyrCard.addView(npLyricNext);
-
-        playerPane.addView(lyrCard, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        playerPane.addView(infoCard, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
     }
 
     private TextView makePillBtn(String text, int bgColor) {
@@ -1723,11 +1746,19 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
         }
 
         if (tab == TAB_HOME) {
-            footerView.setText("L/R:Tab  U/D:Move  OK:Play  1-4:Jump");
+            footerView.setText("L/R:Tab  U/D:Move  OK:Play  2:Search");
             homeList.requestFocus();
         } else if (tab == TAB_SEARCH) {
-            footerView.setText("OK:Search/Play  L/R:Tab  1-4:Jump");
-            searchList.requestFocus();
+            footerView.setText("Type song + OK:Go  Down:Picks  Back:List");
+            if (showingPresets) {
+                searchInput.requestFocus();
+                try {
+                    InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showSoftInput(searchInput, 0);
+                } catch (Exception ignored) {}
+            } else {
+                searchList.requestFocus();
+            }
         } else if (tab == TAB_PLAYER) {
             footerView.setText("OK:Play U/D:Vol L/R:Track *:Rew #:Fwd");
             playerPane.requestFocus();
@@ -1859,26 +1890,13 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
         npProgress.setProgress((int) Math.min(1000L, (pos * 1000L) / dur));
         npTime.setText(fmtMs(pos) + " / " + (ConvxService.durMs > 0 ? fmtMs(dur) : "?:??"));
 
-        synchronized (ConvxService.lyrics) {
-            if (ConvxService.lyrics.isEmpty()) {
-                npLyricPrev.setText("");
-                npLyricCur.setText(ConvxService.isLoading ? "Loading stream & lyrics..." : "\u266a Listening via Convx");
-                npLyricNext.setText("");
-            } else if (ConvxService.lyrics.get(0).timeMs < 0) {
-                int idx = Math.min(ConvxService.lyrics.size() - 1, (pos / 4500));
-                npLyricPrev.setText(idx > 0 ? ConvxService.lyrics.get(idx - 1).text : "");
-                npLyricCur.setText(ConvxService.lyrics.get(idx).text);
-                npLyricNext.setText(idx + 1 < ConvxService.lyrics.size() ? ConvxService.lyrics.get(idx + 1).text : "");
-            } else {
-                int cur = 0;
-                for (int i = 0; i < ConvxService.lyrics.size(); i++) {
-                    if (ConvxService.lyrics.get(i).timeMs <= pos + 250) cur = i;
-                    else break;
-                }
-                npLyricPrev.setText(cur > 0 ? ConvxService.lyrics.get(cur - 1).text : "");
-                npLyricCur.setText(ConvxService.lyrics.get(cur).text);
-                npLyricNext.setText(cur + 1 < ConvxService.lyrics.size() ? ConvxService.lyrics.get(cur + 1).text : "");
-            }
+        int qSz = ConvxService.queue.size();
+        int qIdx = ConvxService.currentIndex;
+        if (qSz > 1 && qIdx >= 0) {
+            ConvxInnertube.Track nxt = ConvxService.queue.get((qIdx + 1) % qSz);
+            npQueueInfo.setText("Track " + (qIdx + 1) + "/" + qSz + "  \u2022  Next: " + nxt.title);
+        } else {
+            npQueueInfo.setText(ConvxService.isLoading ? "Buffering stream..." : "Queue: Track 1/1  \u2022  Background Play Ready");
         }
     }
 
@@ -2003,6 +2021,26 @@ public class ConvxActivity extends Activity implements ConvxService.StateListene
                 }
             } else {
                 if (kc == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    try {
+                        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) imm.hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
+                    } catch (Exception ignored) {}
+                    searchList.requestFocus();
+                    return true;
+                }
+                if (kc == KeyEvent.KEYCODE_DPAD_LEFT && searchInput.getText().length() == 0) {
+                    switchTab(TAB_HOME);
+                    return true;
+                }
+                if (kc == KeyEvent.KEYCODE_DPAD_RIGHT && searchInput.getText().length() == 0) {
+                    switchTab(TAB_PLAYER);
+                    return true;
+                }
+                if (kc == KeyEvent.KEYCODE_BACK) {
+                    try {
+                        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) imm.hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
+                    } catch (Exception ignored) {}
                     searchList.requestFocus();
                     return true;
                 }

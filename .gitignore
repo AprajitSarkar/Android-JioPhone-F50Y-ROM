@@ -20,7 +20,8 @@ custom/donors/
 custom/android_*/
 custom/android_system.tar
 
-# Downloaded third-party app packages (fetch locally via tools/f50y_fetch_apps.py or --fetch-apps)
+# Release archives and downloaded third-party app packages
+release/
 apps/*.zip
 apps/*.apk
 

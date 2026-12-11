@@ -8,15 +8,19 @@
  *
  * Key behavior:
  *   - Red / End / Power key (116):
- *       * Screen OFF -> instant Wake (KEY_POWER pulse)
- *       * Short tap (<420ms) -> KEY_ENDCALL + KEY_BACK (ends active call or goes Back, never locks)
- *       * Hold 420..1350ms -> KEY_HOME
- *       * Hold 1350..1900ms -> Lock screen (KEY_POWER pulse on release)
- *       * Hold >=1900ms -> Power Menu (holds KEY_POWER down)
+ *       * Screen OFF -> instant Wake / Unlock (KEY_POWER pulse)
+ *       * Short tap (<1100ms):
+ *           - Keyboard / IME open (mInputShown=true) -> Backspace (KEY_BACKSPACE)
+ *           - On Home Screen (LauncherActivity) -> Lock screen (KEY_POWER pulse)
+ *           - In any other app / menu -> End Call / Back (KEY_ENDCALL + KEY_BACK)
+ *       * Hold 3.0s -> Instantly triggers KEY_HOME at 3000ms (no need to release)
+ *       * Hold 5.0s -> Triggers Power Menu (holds KEY_POWER from 4500ms)
  *   - Soft Left / Top-Left (139):
  *       * Short tap -> Cycle Status Bar: 1st=Notification Bar, 2nd=Quick Settings Status Bar, 3rd=Close
- *       * Hold >=450ms -> APP_SWITCH (Recents, 580)
- *   - Soft Right / Top-Right (158): Short = KEY_BACK | Hold >=450ms = DEL (Backspace, 14)
+ *       * Hold >=600ms -> KEY_MENU (Options menu)
+ *   - Soft Right / Top-Right (158):
+ *       * Short tap -> KEY_BACK
+ *       * Hold >=550ms -> Opens Custom D-Pad Recents Manager (com.f50y.launcher/.RecentsActivity)
  *   - '*' (522): Short = '*' | Hold >=450ms = Volume Dialog Mode (Up/Down control Volume)
  *   - '#' (523): Short = '#' | Hold >=550ms = Toggle D-Pad Mouse Cursor Mode
  *   - In Volume Mode (from Status Bar 'Volume panel' tile or '*' Hold):
@@ -279,6 +283,52 @@ static void trigger_vol_dialog_check(void) {
     _exit(0);
 }
 
+static void trigger_red_short(void) {
+    if (fork_child_clean() != 0) return;
+    int ime_shown = 0;
+    int on_home = 0;
+    FILE *fp = popen(
+        "dumpsys input_method 2>/dev/null | grep -E 'mInputShown='; "
+        "dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus=|InputMethod'",
+        "r"
+    );
+    if (fp) {
+        char line[512];
+        int in_ime_win = 0;
+        while (fgets(line, sizeof(line), fp)) {
+            if (strstr(line, "mInputShown=true")) {
+                ime_shown = 1;
+            }
+            if (strstr(line, "mCurrentFocus=")) {
+                in_ime_win = 0;
+                if (strstr(line, "LauncherActivity")) {
+                    on_home = 1;
+                }
+            } else if (strstr(line, "Window{") && strstr(line, "InputMethod")) {
+                in_ime_win = 1;
+            } else if (in_ime_win && strstr(line, "mHasSurface=true")) {
+                ime_shown = 1;
+            }
+        }
+        pclose(fp);
+    }
+
+    if (ime_shown) {
+        notify_parent('B');
+    } else if (on_home) {
+        notify_parent('P');
+    } else {
+        notify_parent('E');
+    }
+    _exit(0);
+}
+
+static void trigger_recents(void) {
+    if (fork_child_clean() != 0) return;
+    (void)system("am start -n com.f50y.launcher/.RecentsActivity >/dev/null 2>&1");
+    _exit(0);
+}
+
 int main(void) {
     signal(SIGTERM, on_sig);
     signal(SIGINT, on_sig);
@@ -308,7 +358,7 @@ int main(void) {
     uint64_t last_tick_ms = 0;
 
     // Held-key states for Red(116), Menu(139), Back(158), Star(522), Pound(523)
-    int red_down = 0, red_wake = 0, red_menu_sent = 0;
+    int red_down = 0, red_wake = 0, red_home_sent = 0, red_menu_sent = 0;
     uint64_t red_down_ms = 0;
 
     int sleft_down = 0, sleft_long = 0;
@@ -368,6 +418,17 @@ int main(void) {
                         vol_until_ms = t + 3600ULL;
                     } else if (msg[mi] == 'v') {
                         vol_mode = 0;
+                    } else if (msg[mi] == 'B') {
+                        tap_key(KEY_BACKSPACE);
+                    } else if (msg[mi] == 'P') {
+                        shade_state = 0;
+                        vol_mode = 0;
+                        tap_key(KEY_POWER);
+                    } else if (msg[mi] == 'E') {
+                        shade_state = 0;
+                        vol_mode = 0;
+                        tap_key(F50Y_KEY_ENDCALL);
+                        tap_key(KEY_BACK);
                     }
                 }
             }
@@ -386,6 +447,7 @@ int main(void) {
                         if (v && !red_down) {
                             red_down = 1;
                             red_down_ms = t;
+                            red_home_sent = 0;
                             red_menu_sent = 0;
                             if (!is_screen_on()) {
                                 red_wake = 1;
@@ -396,22 +458,17 @@ int main(void) {
                         } else if (!v && red_down) {
                             if (red_menu_sent) {
                                 emit_key(KEY_POWER, 0);
-                            } else if (!red_wake) {
+                            } else if (!red_wake && !red_home_sent) {
                                 uint64_t dt = t - red_down_ms;
                                 vol_mode = 0;
-                                if (dt < 420ULL) {
-                                    tap_key(F50Y_KEY_ENDCALL);
-                                    tap_key(KEY_BACK);
-                                    if (shade_state) shade_state = 0;
-                                } else if (dt < 1350ULL) {
-                                    shade_state = 0;
-                                    tap_key(KEY_HOME);
-                                } else {
-                                    shade_state = 0;
-                                    tap_key(KEY_POWER);
+                                if (dt < 1400ULL) {
+                                    trigger_red_short();
                                 }
                             }
                             red_down = 0;
+                            red_wake = 0;
+                            red_home_sent = 0;
+                            red_menu_sent = 0;
                         }
                     } else if (c == KEY_MENU) {
                         if (v && !sleft_down) {
@@ -500,18 +557,26 @@ int main(void) {
         }
 
         // Long-press timers
-        if (red_down && !red_wake && !red_menu_sent && (t - red_down_ms) >= 1900ULL) {
+        if (red_down && !red_wake && !red_home_sent && (t - red_down_ms) >= 3000ULL) {
+            red_home_sent = 1;
+            vol_mode = 0;
+            shade_state = 0;
+            tap_key(KEY_HOME);
+        }
+        if (red_down && !red_wake && !red_menu_sent && (t - red_down_ms) >= 4500ULL) {
             emit_key(KEY_POWER, 1);
             red_menu_sent = 1;
         }
         if (sleft_down && !sleft_long && (t - sleft_down_ms) >= 600ULL) {
             vol_mode = 0;
             shade_state = 0;
-            tap_key(KEY_APP_SWITCH);
+            tap_key(KEY_MENU);
             sleft_long = 1;
         }
-        if (sright_down && !sright_long && (t - sright_down_ms) >= 600ULL) {
-            tap_key(KEY_BACKSPACE);
+        if (sright_down && !sright_long && (t - sright_down_ms) >= 550ULL) {
+            vol_mode = 0;
+            shade_state = 0;
+            trigger_recents();
             sright_long = 1;
         }
         if (star_down && !star_long && (t - star_down_ms) >= 450ULL) {
