@@ -935,6 +935,66 @@ def build_droidos_overlay() -> dict:
     });
   } catch (e) {}
 })();
+
+;(function initDroidOSCastServer() {
+  try {
+    if (window.__f50yCastSrv) return;
+    let srv = Cc["@mozilla.org/network/server-socket;1"].createInstance(Ci.nsIServerSocket);
+    srv.init(6046, true, 4);
+    let canvas = null;
+    let ctx = null;
+    srv.asyncListen({
+      onSocketAccepted: function(serv, transport) {
+        let out = transport.openOutputStream(Ci.nsITransport.OPEN_BLOCKING, 0, 0);
+        let inp = transport.openInputStream(0, 0, 0).QueryInterface(Ci.nsIAsyncInputStream);
+        let tm = Cc["@mozilla.org/thread-manager;1"].getService(Ci.nsIThreadManager);
+        function grabJpegBytes() {
+          let win = Services.wm.getMostRecentWindow(null) || window;
+          let w = win.innerWidth || 240;
+          let h = win.innerHeight || 320;
+          let dpr = win.devicePixelRatio || 1;
+          let cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+          if (!canvas || canvas.width !== cw || canvas.height !== ch) {
+            canvas = (win.document || document).createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+            canvas.width = cw;
+            canvas.height = ch;
+            ctx = canvas.getContext("2d");
+          }
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          let flags = ctx.DRAWWINDOW_DRAW_CARET | ctx.DRAWWINDOW_DRAW_VIEW | ctx.DRAWWINDOW_USE_WIDGET_LAYERS;
+          ctx.drawWindow(win, 0, 0, w, h, "rgb(0,0,0)", flags);
+          let url = canvas.toDataURL("image/jpeg", 0.65);
+          let fnAtob = typeof atob === "function" ? atob : win.atob;
+          let bin = fnAtob(url.split(",")[1]);
+          let n = bin.length;
+          let hdr = String.fromCharCode(n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >> 24) & 255);
+          return hdr + bin;
+        }
+        let listener = {
+          onInputStreamReady: function(s) {
+            try {
+              let avail = 0;
+              try { avail = s.available(); } catch (_) { avail = 0; }
+              if (avail === 0) { inp.close(); out.close(); return; }
+              let sin = Cc["@mozilla.org/scriptableinputstream;1"].createInstance(Ci.nsIScriptableInputStream);
+              sin.init(s);
+              sin.read(avail);
+              let pkt = grabJpegBytes();
+              out.write(pkt, pkt.length);
+              out.flush();
+              inp.asyncWait(listener, 0, 0, tm.mainThread);
+            } catch (e) {
+              try { inp.close(); out.close(); } catch (_) {}
+            }
+          }
+        };
+        inp.asyncWait(listener, 0, 0, tm.mainThread);
+      },
+      onStopListening: function() {}
+    });
+    window.__f50yCastSrv = srv;
+  } catch (e) {}
+})();
 """
 
     omni_out_buf = io.BytesIO()

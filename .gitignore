@@ -10,6 +10,7 @@ custom/alpine-*
 custom/stock_boot_unpack/
 custom/stock_system_inspect/
 custom/userdata_*.json
+custom/f50y_vinput
 
 # Downloaded third-party app zips (fetch locally with tools/f50y_fetch_apps.py)
 apps/*.zip
