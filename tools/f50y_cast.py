@@ -79,6 +79,10 @@ class F50YCastSession:
         self._last_viewer = time.time()
         self._stream_mode = "fast_jpeg"
 
+    def set_error(self, msg: str) -> None:
+        with self._lock:
+            self._error = msg
+
     def touch_viewer(self) -> None:
         self._last_viewer = time.time()
 
@@ -536,6 +540,13 @@ class F50YCastSession:
             return {"ok": False, "error": "adb.exe not found"}
         self._adb = adb
         target_ip = (ip or "").strip() or None
+        was_running = False
+        with self._lock:
+            was_running = self._running
+        if was_running:
+            self.stop()
+            if self._thread and self._thread.is_alive():
+                self._thread.join(timeout=2.0)
         serial = ""
         err = ""
         if target_ip:
@@ -556,11 +567,16 @@ class F50YCastSession:
         if serial:
             self._close_shell()
             self._serial = serial
+            self.set_error("")
+            if was_running:
+                self.start()
             return {"ok": True, "serial": serial}
         hint = "Plug USB briefly once to enable Wi-Fi ADB (adb tcpip 5555), or toggle Wi-Fi ADB on phone"
+        msg = f"{err}. {hint}" if err else hint
+        self.set_error(msg)
         return {
             "ok": False,
-            "error": f"{err}. {hint}" if err else hint,
+            "error": msg,
         }
 
 
@@ -881,8 +897,26 @@ makeJoystick(joyDpad, knobDpad, (x, y) => {
   if (dpadHeld) { postKey(dpadHeld, 'up'); dpadHeld = null; }
 });
 
-function startCast(){ scr.src='/cast.mjpg?t='+Date.now(); fetch('/cast/start',{method:'POST'}); setTimeout(fitStage, 50); }
-function stopCast(){ fetch('/cast/stop',{method:'POST'}); scr.removeAttribute('src'); }
+let wantCast = true;
+let lastRetryAt = 0;
+function startCast(){
+  wantCast = true;
+  lastRetryAt = Date.now();
+  scr.src='/cast.mjpg?t='+Date.now();
+  fetch('/cast/start',{method:'POST'}).catch(()=>{});
+  setTimeout(fitStage, 50);
+}
+function stopCast(){
+  wantCast = false;
+  fetch('/cast/stop',{method:'POST'}).catch(()=>{});
+  scr.removeAttribute('src');
+}
+scr.addEventListener('error', ()=>{
+  if(!wantCast) return;
+  if(Date.now() - lastRetryAt > 1800){
+    setTimeout(()=>{ if(wantCast) startCast(); }, 900);
+  }
+});
 async function goWifi(){
   const b = document.getElementById('wifiBtn');
   if(b){ b.disabled = true; b.textContent = '⏳ Wi-Fi...'; }
@@ -930,9 +964,16 @@ window.addEventListener('keyup', e=>{
 setInterval(async ()=>{
   try{
     const d=await (await fetch('/cast/status')).json();
-    st.textContent=d.error?('ERR: '+d.error):(d.casting?((d.mode==='fast_jpeg'?'Live ':'Slow ')+(d.serial||'')):'Stopped');
+    st.textContent=d.error?('ERR: '+d.error):(d.casting?((d.mode==='fast_jpeg'?'Live ':'Slow ')+(d.serial||'connecting...')):'Stopped');
     if(d.vol!==null && d.vol!==undefined) volLbl.textContent='Vol '+d.vol+'/15';
     fps.textContent=d.fps+' FPS';
+    const b=document.getElementById('wifiBtn');
+    if(b && !b.disabled && d.serial && d.serial.indexOf(':')!==-1){
+      b.textContent='📶 '+d.serial.split(':')[0];
+    }
+    if(wantCast && (!d.casting || (d.has_frame && (!scr.complete || scr.naturalWidth===0)))){
+      if(Date.now() - lastRetryAt > 2200) startCast();
+    }
   }catch(e){}
 }, 1000);
 fitStage();
@@ -1021,51 +1062,60 @@ def handle_cast_post(handler: BaseHTTPRequestHandler, cast: F50YCastSession, raw
         handler.end_headers()
         handler.wfile.write(b"ok")
         return True
-    if path == "/cast/key":
-        data = json.loads(raw.decode("utf-8"))
-        cast.send_key(data["key"], data.get("action", "tap"))
-        handler.send_response(200)
-        handler.end_headers()
-        handler.wfile.write(b"ok")
-        return True
-    if path == "/cast/touch":
-        data = json.loads(raw.decode("utf-8"))
-        cast.send_touch(data["x"], data["y"], data.get("action", "tap"))
-        handler.send_response(200)
-        handler.end_headers()
-        handler.wfile.write(b"ok")
-        return True
-    if path == "/cast/scroll":
-        data = json.loads(raw.decode("utf-8"))
-        cast.send_scroll(int(data.get("dy", -100)))
-        handler.send_response(200)
-        handler.end_headers()
-        handler.wfile.write(b"ok")
-        return True
-    if path == "/cast/volume":
-        data = json.loads(raw.decode("utf-8"))
-        nv = cast.set_volume(int(data.get("delta", 1)))
-        body = json.dumps({"vol": nv}).encode("utf-8")
-        handler.send_response(200)
+    try:
+        if path == "/cast/key":
+            data = json.loads(raw.decode("utf-8"))
+            cast.send_key(data["key"], data.get("action", "tap"))
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write(b"ok")
+            return True
+        if path == "/cast/touch":
+            data = json.loads(raw.decode("utf-8"))
+            cast.send_touch(data["x"], data["y"], data.get("action", "tap"))
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write(b"ok")
+            return True
+        if path == "/cast/scroll":
+            data = json.loads(raw.decode("utf-8"))
+            cast.send_scroll(int(data.get("dy", -100)))
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write(b"ok")
+            return True
+        if path == "/cast/volume":
+            data = json.loads(raw.decode("utf-8"))
+            nv = cast.set_volume(int(data.get("delta", 1)))
+            body = json.dumps({"vol": nv}).encode("utf-8")
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/json")
+            handler.end_headers()
+            handler.wfile.write(body)
+            return True
+        if path == "/cast/wifi":
+            data = json.loads(raw.decode("utf-8") or "{}")
+            res = cast.connect_wifi(data.get("ip"))
+            body = json.dumps(res).encode("utf-8")
+            handler.send_response(200 if res.get("ok") else 400)
+            handler.send_header("Content-Type", "application/json")
+            handler.end_headers()
+            handler.wfile.write(body)
+            return True
+        if path == "/cast/mouse":
+            data = json.loads(raw.decode("utf-8"))
+            cast.send_mouse(data.get("dx", 0), data.get("dy", 0), data.get("wheel", 0), data.get("button"), data.get("action", "tap"))
+            handler.send_response(200)
+            handler.end_headers()
+            handler.wfile.write(b"ok")
+            return True
+    except Exception as exc:
+        cast.set_error(str(exc))
+        body = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
+        handler.send_response(503)
         handler.send_header("Content-Type", "application/json")
         handler.end_headers()
         handler.wfile.write(body)
-        return True
-    if path == "/cast/wifi":
-        data = json.loads(raw.decode("utf-8") or "{}")
-        res = cast.connect_wifi(data.get("ip"))
-        body = json.dumps(res).encode("utf-8")
-        handler.send_response(200 if res.get("ok") else 400)
-        handler.send_header("Content-Type", "application/json")
-        handler.end_headers()
-        handler.wfile.write(body)
-        return True
-    if path == "/cast/mouse":
-        data = json.loads(raw.decode("utf-8"))
-        cast.send_mouse(data.get("dx", 0), data.get("dy", 0), data.get("wheel", 0), data.get("button"), data.get("action", "tap"))
-        handler.send_response(200)
-        handler.end_headers()
-        handler.wfile.write(b"ok")
         return True
     return False
 

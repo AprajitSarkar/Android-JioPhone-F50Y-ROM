@@ -43,6 +43,8 @@ def _load_wifi_cache() -> dict:
 
 def save_f50y_wifi_info(adb_bin: str, serial: str) -> dict:
     info = _load_wifi_cache()
+    if ":" not in serial and not serial.startswith("adb-"):
+        info["usb_serial"] = serial
     try:
         out = subprocess.check_output([adb_bin, "-s", serial, "shell", "ifconfig wlan0"], text=True, timeout=4)
         m_ip = re.search(r"inet addr:(\d+\.\d+\.\d+\.\d+)", out)
@@ -51,12 +53,15 @@ def save_f50y_wifi_info(adb_bin: str, serial: str) -> dict:
             info["ip"] = m_ip.group(1)
         if m_mac:
             info["mac"] = m_mac.group(1).lower()
-        if info:
+    except Exception:
+        pass
+    if info:
+        try:
             os.makedirs(os.path.dirname(WIFI_STATE_PATH), exist_ok=True)
             with open(WIFI_STATE_PATH, "w", encoding="utf-8") as f:
                 json.dump(info, f, indent=2)
-    except Exception:
-        pass
+        except Exception:
+            pass
     return info
 
 
@@ -83,6 +88,14 @@ def _is_f50y_serial(adb_bin: str, serial: str) -> bool:
         return False
 
 
+def _tcp_open(host: str, port: int = 5555, timeout: float = 0.35) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
 def connect_wifi_adb(adb_bin: str, ip: str | None = None) -> str:
     cache = _load_wifi_cache()
     cands = []
@@ -95,6 +108,8 @@ def connect_wifi_adb(adb_bin: str, ip: str | None = None) -> str:
     if cache.get("ip") and cache["ip"] not in cands:
         cands.append(cache["ip"])
     for cand in cands:
+        if not _tcp_open(cand, 5555, timeout=0.35):
+            continue
         target = f"{cand}:5555"
         try:
             subprocess.run([adb_bin, "connect", target], capture_output=True, text=True, timeout=3)
@@ -131,11 +146,15 @@ def find_f50y_adb_serial(adb_bin: str, try_wifi: bool = True) -> str:
         parts = line.split()
         if len(parts) >= 2 and parts[1] == "device":
             devs.append(parts[0])
-    for s in devs:
-        if KNOWN_F50Y_SERIAL and s.lower() == KNOWN_F50Y_SERIAL:
-            save_f50y_wifi_info(adb_bin, s)
-            return s
-    for s in devs:
+    cache = _load_wifi_cache()
+    pref = []
+    for wanted in (KNOWN_F50Y_SERIAL, (cache.get("usb_serial") or "").lower()):
+        if wanted:
+            for s in devs:
+                if s.lower() == wanted and s not in pref:
+                    pref.append(s)
+    ordered = pref + [s for s in devs if s not in pref and "._adb-tls-" not in s] + [s for s in devs if s not in pref and "._adb-tls-" in s]
+    for s in ordered:
         if _is_f50y_serial(adb_bin, s):
             save_f50y_wifi_info(adb_bin, s)
             return s
