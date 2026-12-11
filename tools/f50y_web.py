@@ -14,7 +14,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from f50y_gui import BACKUP_DIR, EDL_SCRIPT, KEY_BACKUP_FILES, scan_f50y_usb
-from f50y_cast import F50YCastSession, handle_cast_get, handle_cast_post
+from f50y_cast import F50YCastSession, get_lan_ip, handle_cast_get, handle_cast_post
 
 LOCK = threading.Lock()
 AUTO_DUMP = True
@@ -90,6 +90,7 @@ HTML = r"""<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LYF F50Y Live USB & EDL Monitor</title>
 <style>
   body { margin:0; font-family: Segoe UI, system-ui, sans-serif; background:#14161a; color:#e6edf3; padding:16px; }
@@ -271,9 +272,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="LYF F50Y Web Monitor & Live Cast")
+    ap.add_argument("--host", default="0.0.0.0", help="Bind address (default 0.0.0.0 for phone/LAN access)")
+    ap.add_argument("--port", type=int, default=8765)
+    args = ap.parse_args()
     threading.Thread(target=monitor_loop, daemon=True).start()
-    srv = ThreadingHTTPServer(("127.0.0.1", 8765), Handler)
-    print("Serving F50Y Web Monitor on http://127.0.0.1:8765", flush=True)
+    srv = ThreadingHTTPServer((args.host, args.port), Handler)
+    lan_ip = get_lan_ip()
+    print(f"Serving F50Y Web Monitor on http://127.0.0.1:{args.port} (Phone/LAN: http://{lan_ip}:{args.port}/cast)", flush=True)
     srv.serve_forever()
 
 

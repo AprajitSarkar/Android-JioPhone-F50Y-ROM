@@ -13,6 +13,7 @@ import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -261,6 +262,7 @@ STANDALONE_HTML = r"""<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>F50Y Cast - Screen Mirror & Remote</title>
 <style>
   body { margin:0; font-family: Segoe UI, system-ui, sans-serif; background:#0d1117; color:#e6edf3; padding:18px; display:flex; gap:20px; justify-content:center; align-items:flex-start; flex-wrap:wrap; }
@@ -418,8 +420,23 @@ def handle_cast_post(handler: BaseHTTPRequestHandler, cast: F50YCastSession, raw
     return False
 
 
+def get_lan_ip() -> str:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))
+        ip = s.getsockname()[0]
+        if ip and not ip.startswith("127."):
+            return ip
+    except Exception:
+        pass
+    finally:
+        s.close()
+    return "127.0.0.1"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Standalone F50Y Cast server (scrcpy alternative)")
+    ap.add_argument("--host", default="0.0.0.0", help="Bind address (default 0.0.0.0 for phone/LAN access)")
     ap.add_argument("--port", type=int, default=8766)
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
@@ -442,11 +459,13 @@ def main() -> None:
             if not handle_cast_post(self, cast, raw):
                 self.send_error(404)
 
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), CastHandler)
-    url = f"http://127.0.0.1:{args.port}/cast"
-    print(f"Serving F50Y Cast on {url}", flush=True)
+    srv = ThreadingHTTPServer((args.host, args.port), CastHandler)
+    lan_ip = get_lan_ip()
+    local_url = f"http://127.0.0.1:{args.port}/cast"
+    lan_url = f"http://{lan_ip}:{args.port}/cast"
+    print(f"Serving F50Y Cast on {local_url} (Phone/LAN: {lan_url})", flush=True)
     if not args.no_browser:
-        webbrowser.open(url)
+        webbrowser.open(local_url)
     srv.serve_forever()
 
 
