@@ -11,7 +11,7 @@ Pure-Python reverse-engineering, Qualcomm **EDL 9008** (`Sahara` + `Firehose`) b
 Measured directly on live hardware (`F50Y` + `/proc/config.gz`):
 
 - **Direct Stock Android / LineageOS / Other Phones' ROMs (`GerdaOS`, `F90M`, `F220B`):** **No prebuilt image exists**, and flashing another phone's firmware will soft-brick or fail display/keypad init due to different partition tables, `dt` LCD init sequences, and keypad matrices.
-- **Why Stock Android (`AOSP` APKs) isn't practical here:** F50Y ships with **no Android Java framework (`NO_FRAMEWORK`, no `app_process`, no `SurfaceFlinger`)**, only `415,356 kB` (`~405 MB`) RAM, `768.8 MB` `/system`, `959.0 MB` `/data`, a `240x320` non-touch framebuffer (`fb0`), and a hardware T9 `matrix_keypad` (kernel disables `CONFIG_SYSVIPC` and `CONFIG_FRAMEBUFFER_CONSOLE`).
+- **Why full Android (`AOSP` APKs) doesn't work out-of-the-box — even though keypad Android phones share similar hardware:** F50Y's `/system/build.prop` and `23` hardware HALs in `/system/lib/hw/` (`gralloc.msm8909.so`, `hwcomposer.msm8909.so`, `audio.primary.msm8909.so`, `rild`, etc.) actually come from an **Android 6.0.1 (`MMB29M`, `API 23`, `msm8909_512-user`, `armeabi-v7a`)** BSP base! However, LYF/Jio stripped `/system/framework/`, `/system/app/`, `/system/bin/app_process*`, `libart.so`, and `SurfaceFlinger` (`b2g` Gecko sits there instead), leaving only `415,356 kB` RAM and a `240x320` non-touch LCD + T9 keypad. Running true `.apk` apps requires compiling or porting a matching Android 6.0.1 `msm8909` `armeabi-v7a` AOSP framework + D-pad IME on a Linux build host.
 - **What we built instead (`F50Y DroidOS 1.0` + Native ARMv7 `Alpine Linux 3.20`):** Uses the working Qualcomm `3.10.49` BSP, modem/VoLTE stack, and display/keypad drivers while replacing the KaiOS shell & bootanimation with a new **Android-style `F50Y DroidOS 1.0` OS** + **on-device ARMv7 Alpine Linux 3.20.10** root userland (`/data/alpine`, `/system/xbin/alpine`, and Gecko Chrome runner `f50y.alpine.cmd` -> `f50y.alpine.out`).
 
 ---
@@ -49,6 +49,7 @@ Measured directly on live hardware (`F50Y`) and stock firmware dumps:
 | `tools/f50y_boot_builder.py` | Pure-Python `boot.img` + `070701` CPIO unpack/patch/repack (`fstab` dm-verity removal, permissive SELinux, `/sbin/adbd` root patch) |
 | `tools/f50y_rom_builder.py` | Builds the `/system` custom ROM overlay (`omni.ja`, `settings.json`, `settings`/`system`/`default_theme` Gaia zips, `f50y.unlocker.local`) |
 | `tools/f50y_droidos_builder.py` | Builds & flashes **F50Y DroidOS 1.0** (`launcher.gaiamobile.org`, `bootanimation.zip`, `omni.ja` Alpine bridge, `/system/xbin/alpine`) |
+| `tools/f50y_diag.py` | Pure-Python Qualcomm Diag (`05C6:901D` COM) HDLC NV reader & factory IMEI (`NV 550`) / MAC restorer (`EFS2_DIAG_SYNC`) |
 | `tools/f50y_app_installer.py` | DevTools socket (`listTabs` / `webappsActor` / `settingsActor`) client over USB ADB for app `.zip` install & live settings |
 | `tools/f50y_customize_one_shot.py` | End-to-end automated workflow: EDL `boot_unlocked.img` flash -> root ADB `/system` overlay push -> live DevTools verification |
 | `tools/f50y_ext4.py` | Pure-Python read-only EXT4 image inspector/extractor |
