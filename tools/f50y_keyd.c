@@ -41,6 +41,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -175,23 +176,31 @@ static int setup_uinput_ptr(void) {
 }
 
 static void open_hardware_inputs(void) {
-    for (int idx = 0; idx < 16 && g_num_src < 8; idx++) {
-        char path[64];
-        char name[128] = {0};
-        snprintf(path, sizeof(path), "/dev/input/event%d", idx);
-        int fd = open(path, O_RDONLY | O_NONBLOCK);
-        if (fd < 0) continue;
-        if (ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) >= 0) {
-            if (strcmp(name, "matrix_keypad") == 0 ||
-                strcmp(name, "qpnp_pon") == 0 ||
-                strcmp(name, "gpio-keys") == 0) {
-                if (ioctl(fd, EVIOCGRAB, 1) == 0) {
+    int got_matrix = 0, got_pon = 0, got_gpio = 0;
+    for (int attempt = 0; attempt < 15 && g_num_src < 3; attempt++) {
+        for (int idx = 0; idx < 16 && g_num_src < 8; idx++) {
+            char path[64];
+            char name[128] = {0};
+            snprintf(path, sizeof(path), "/dev/input/event%d", idx);
+            int fd = open(path, O_RDONLY | O_NONBLOCK);
+            if (fd < 0) continue;
+            if (ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) >= 0) {
+                int want = 0;
+                if (!got_matrix && strcmp(name, "matrix_keypad") == 0) want = 1;
+                else if (!got_pon && strcmp(name, "qpnp_pon") == 0) want = 2;
+                else if (!got_gpio && strcmp(name, "gpio-keys") == 0) want = 3;
+                if (want > 0 && ioctl(fd, EVIOCGRAB, 1) == 0) {
+                    if (want == 1) got_matrix = 1;
+                    else if (want == 2) got_pon = 1;
+                    else if (want == 3) got_gpio = 1;
                     g_src_fds[g_num_src++] = fd;
                     continue;
                 }
             }
+            close(fd);
         }
-        close(fd);
+        if (got_matrix && got_pon && got_gpio) break;
+        usleep(100000);
     }
 }
 
@@ -252,6 +261,11 @@ static void notify_parent(char ch) {
 
 static void trigger_statusbar_cycle(int prev_shade) {
     if (fork_child_clean() != 0) return;
+
+    if (!prev_shade && cmd_contains("dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus='", "MenuActivity")) {
+        notify_parent('M');
+        _exit(0);
+    }
 
     int has_vol = cmd_contains("dumpsys window windows 2>/dev/null", "VolumeDialog");
     int exp = 0, qs = 0;
@@ -335,7 +349,7 @@ static void trigger_red_short(void) {
 static void trigger_keyguard_check_and_unlock(char replay_ch) {
     if (fork_child_clean() != 0) return;
     if (cmd_contains("dumpsys window policy 2>/dev/null", "mShowingLockscreen=true")) {
-        (void)system("input swipe 120 290 120 40 280 >/dev/null 2>&1");
+        (void)system("input swipe 120 290 120 40 240 >/dev/null 2>&1");
         notify_parent('U');
     } else {
         notify_parent(replay_ch);
@@ -354,6 +368,15 @@ int main(void) {
     signal(SIGINT, on_sig);
     signal(SIGCHLD, SIG_IGN);
     signal(SIGPIPE, SIG_IGN);
+
+    int lock_fd = open("/dev/.f50y_keyd.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (lock_fd >= 0 && flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+        usleep(300000);
+        if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+            close(lock_fd);
+            return 0;
+        }
+    }
 
     if (pipe(g_ctl_pipe) == 0) {
         fcntl(g_ctl_pipe[0], F_SETFL, O_NONBLOCK);
@@ -444,6 +467,10 @@ int main(void) {
                         vol_mode = 0;
                     } else if (msg[mi] == 'B') {
                         tap_key(KEY_BACKSPACE);
+                    } else if (msg[mi] == 'M') {
+                        shade_state = 0;
+                        vol_mode = 0;
+                        tap_key(KEY_MENU);
                     } else if (msg[mi] == 'P') {
                         shade_state = 0;
                         vol_mode = 0;
@@ -479,7 +506,7 @@ int main(void) {
                     if (ev.type != EV_KEY || ev.value == 2) continue;
                     uint16_t c = ev.code;
                     int v = ev.value ? 1 : 0;
-                    if ((t - last_key_ms) >= 25000ULL) {
+                    if ((t - last_key_ms) >= 15000ULL) {
                         kg_hint = 1;
                     }
                     last_key_ms = t;
@@ -591,7 +618,7 @@ int main(void) {
                         }
                     } else if (mouse_mode && c == KEY_OK) {
                         emit_btn(BTN_LEFT, v);
-                    } else if (kg_hint && !vol_mode && !mouse_mode && !shade_state && (c == KEY_OK || c == KEY_UP)) {
+                    } else if (kg_hint && !vol_mode && !mouse_mode && (c == KEY_OK || c == KEY_UP)) {
                         if (v && !kg_unlocking) {
                             kg_unlocking = 1;
                             kg_unlock_ms = t;

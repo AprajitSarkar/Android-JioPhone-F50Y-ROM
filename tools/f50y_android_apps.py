@@ -56,6 +56,7 @@ LAUNCHER_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
     <uses-permission android:name="android.permission.REMOVE_TASKS" />
     <uses-permission android:name="android.permission.FORCE_STOP_PACKAGES" />
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <uses-permission android:name="android.permission.DELETE_PACKAGES" />
     <application
         android:label="F50Y Home"
         android:allowBackup="false">
@@ -717,14 +718,23 @@ public class LauncherActivity extends Activity {
 MENU_JAVA = r"""package com.f50y.launcher;
 
 import android.app.Activity;
+import android.app.Dialog;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -733,12 +743,15 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
+import android.widget.Button;
 import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -753,14 +766,18 @@ public class MenuActivity extends Activity {
         String pkg;
         String cls;
         Drawable icon;
+        boolean uninstallable;
     }
 
+    private static final String ACTION_UNINSTALL_DONE = "com.f50y.launcher.UNINSTALL_DONE";
     private final List<AppItem> apps = new ArrayList<>();
     private GridView grid;
     private TextView hdrLeft;
     private TextView hdrRight;
+    private TextView foot;
     private AppAdapter adapter;
     private int selectedPos = 0;
+    private BroadcastReceiver uninstallReceiver;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -809,6 +826,7 @@ public class MenuActivity extends Activity {
             @Override
             public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
                 selectedPos = pos;
+                updateFooter();
                 adapter.notifyDataSetChanged();
             }
             @Override
@@ -825,18 +843,60 @@ public class MenuActivity extends Activity {
 
         menuPane.addView(grid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        TextView foot = new TextView(this);
+        foot = new TextView(this);
         foot.setBackgroundColor(0xFF0F172A);
         foot.setTextColor(0xFF94A3B8);
         foot.setTextSize(9.5f);
         foot.setGravity(Gravity.CENTER);
         foot.setPadding(2, 3, 2, 3);
-        foot.setText("OK:Open  1-9:App  Back:Home  HoldR:Recent");
+        foot.setText("OK:Open  1-9:App  Back:Home");
         menuPane.addView(foot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        uninstallReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context ctx, Intent intent) {
+                int st = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -99);
+                String lbl = intent.getStringExtra("app_label");
+                if (st == PackageInstaller.STATUS_SUCCESS) {
+                    Toast.makeText(MenuActivity.this, "Uninstalled " + (lbl != null ? lbl : "app"), Toast.LENGTH_SHORT).show();
+                    loadApps();
+                    refreshHeader();
+                } else if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    Intent ci = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                    if (ci != null) {
+                        ci.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        try { startActivity(ci); } catch (Exception ignored) {}
+                    }
+                } else {
+                    String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+                    Toast.makeText(MenuActivity.this, msg != null && !msg.isEmpty() ? msg : "Uninstall canceled", Toast.LENGTH_SHORT).show();
+                    loadApps();
+                }
+            }
+        };
+        registerReceiver(uninstallReceiver, new IntentFilter(ACTION_UNINSTALL_DONE));
 
         setContentView(menuPane);
         loadApps();
         refreshHeader();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (uninstallReceiver != null) {
+            try { unregisterReceiver(uninstallReceiver); } catch (Exception ignored) {}
+            uninstallReceiver = null;
+        }
+    }
+
+    private void updateFooter() {
+        if (foot == null) return;
+        if (selectedPos >= 0 && selectedPos < apps.size() && apps.get(selectedPos).uninstallable) {
+            foot.setText("OK:Open  CALL/SoftL:Uninstall  Back:Home");
+        } else {
+            foot.setText("OK:Open  CALL:Dial  0:Set  Back:Home");
+        }
     }
 
     @Override
@@ -874,6 +934,10 @@ public class MenuActivity extends Activity {
             it.pkg = ri.activityInfo.packageName;
             it.cls = ri.activityInfo.name;
             it.icon = ri.loadIcon(pm);
+            ApplicationInfo ai = ri.activityInfo.applicationInfo;
+            boolean isSys = (ai != null) && ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0);
+            boolean isUpdSys = (ai != null) && ((ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0);
+            it.uninstallable = (!isSys || isUpdSys) && !getPackageName().equals(it.pkg);
             apps.add(it);
         }
         Collections.sort(apps, new Comparator<AppItem>() {
@@ -883,7 +947,135 @@ public class MenuActivity extends Activity {
             }
         });
         if (selectedPos >= apps.size()) selectedPos = Math.max(0, apps.size() - 1);
+        updateFooter();
         adapter.notifyDataSetChanged();
+    }
+
+    private void showUninstallDialog(final AppItem it) {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        if (dlg.getWindow() != null) {
+            dlg.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        }
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(12, 10, 12, 10);
+        GradientDrawable card = new GradientDrawable();
+        card.setColor(0xFF111827);
+        card.setCornerRadius(10f);
+        card.setStroke(2, 0xFFEF4444);
+        box.setBackground(card);
+
+        TextView title = new TextView(this);
+        title.setText("Uninstall " + it.label + "?");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(13f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setGravity(Gravity.CENTER);
+        box.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText(it.pkg);
+        sub.setTextColor(0xFF94A3B8);
+        sub.setTextSize(9.5f);
+        sub.setGravity(Gravity.CENTER);
+        sub.setPadding(0, 3, 0, 10);
+        sub.setMaxLines(1);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        box.addView(sub);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+
+        final Button btnNo = new Button(this);
+        btnNo.setText("No");
+        btnNo.setAllCaps(false);
+        btnNo.setTextSize(12f);
+        btnNo.setTextColor(Color.WHITE);
+        btnNo.setPadding(14, 4, 14, 4);
+        btnNo.setFocusable(true);
+        btnNo.setFocusableInTouchMode(true);
+
+        final Button btnYes = new Button(this);
+        btnYes.setText("Yes");
+        btnYes.setAllCaps(false);
+        btnYes.setTextSize(12f);
+        btnYes.setTextColor(Color.WHITE);
+        btnYes.setPadding(14, 4, 14, 4);
+        btnYes.setFocusable(true);
+        btnYes.setFocusableInTouchMode(true);
+
+        final Runnable styleButtons = new Runnable() {
+            @Override
+            public void run() {
+                GradientDrawable noBg = new GradientDrawable();
+                noBg.setCornerRadius(6f);
+                noBg.setColor(btnNo.hasFocus() ? 0xFF1D4ED8 : 0xFF334155);
+                if (btnNo.hasFocus()) noBg.setStroke(2, 0xFF60A5FA);
+                btnNo.setBackground(noBg);
+
+                GradientDrawable yesBg = new GradientDrawable();
+                yesBg.setCornerRadius(6f);
+                yesBg.setColor(btnYes.hasFocus() ? 0xFFDC2626 : 0xFF472125);
+                if (btnYes.hasFocus()) yesBg.setStroke(2, 0xFFFCA5A5);
+                btnYes.setBackground(yesBg);
+            }
+        };
+        View.OnFocusChangeListener fcl = new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) { styleButtons.run(); }
+        };
+        btnNo.setOnFocusChangeListener(fcl);
+        btnYes.setOnFocusChangeListener(fcl);
+        btnNo.setId(View.generateViewId());
+        btnYes.setId(View.generateViewId());
+        btnNo.setNextFocusRightId(btnYes.getId());
+        btnYes.setNextFocusLeftId(btnNo.getId());
+
+        btnNo.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { dlg.dismiss(); }
+        });
+        btnYes.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dlg.dismiss();
+                performUninstall(it);
+            }
+        });
+
+        LinearLayout.LayoutParams lpNo = new LinearLayout.LayoutParams(0, 34, 1f);
+        lpNo.setMargins(0, 0, 6, 0);
+        row.addView(btnNo, lpNo);
+        LinearLayout.LayoutParams lpYes = new LinearLayout.LayoutParams(0, 34, 1f);
+        lpYes.setMargins(6, 0, 0, 0);
+        row.addView(btnYes, lpYes);
+        box.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        dlg.setContentView(box, new ViewGroup.LayoutParams(210, ViewGroup.LayoutParams.WRAP_CONTENT));
+        dlg.show();
+        btnNo.requestFocus();
+        styleButtons.run();
+    }
+
+    private void performUninstall(AppItem it) {
+        try {
+            PackageInstaller pi = getPackageManager().getPackageInstaller();
+            Intent cb = new Intent(ACTION_UNINSTALL_DONE);
+            cb.putExtra("app_label", it.label);
+            PendingIntent sender = PendingIntent.getBroadcast(
+                this, (int) (System.currentTimeMillis() & 0x7FFF), cb, PendingIntent.FLAG_UPDATE_CURRENT
+            );
+            pi.uninstall(it.pkg, sender.getIntentSender());
+        } catch (Exception e) {
+            try {
+                Intent del = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + it.pkg));
+                del.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(del);
+            } catch (Exception ignored) {}
+        }
     }
 
     private void launchAt(int pos) {
@@ -904,8 +1096,16 @@ public class MenuActivity extends Activity {
             launchAt(keyCode - KeyEvent.KEYCODE_1);
             return true;
         }
-        if (keyCode == KeyEvent.KEYCODE_CALL) {
-            try { startActivity(new Intent(this, DialpadActivity.class)); } catch (Exception ignored) {}
+        if (keyCode == KeyEvent.KEYCODE_CALL || keyCode == KeyEvent.KEYCODE_MENU) {
+            if (selectedPos >= 0 && selectedPos < apps.size() && apps.get(selectedPos).uninstallable) {
+                showUninstallDialog(apps.get(selectedPos));
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_CALL) {
+                try { startActivity(new Intent(this, DialpadActivity.class)); } catch (Exception ignored) {}
+                return true;
+            }
+            Toast.makeText(this, "Built-in app cannot be uninstalled", Toast.LENGTH_SHORT).show();
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_0) {
@@ -920,7 +1120,7 @@ public class MenuActivity extends Activity {
             launchAt(selectedPos);
             return true;
         }
-        if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_HOME || keyCode == KeyEvent.KEYCODE_MENU) {
+        if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_HOME) {
             try { startActivity(new Intent(this, LauncherActivity.class)); } catch (Exception ignored) {}
             finish();
             return true;
@@ -1950,6 +2150,11 @@ def build_convx() -> str:
     return f50y_convx_app.build_convx_apk(compile_apk)
 
 
+def build_youtube() -> str:
+    import f50y_youtube_app
+    return f50y_youtube_app.build_youtube_apk(compile_apk)
+
+
 def build_all() -> tuple[str, str]:
     l_apk = compile_apk(
         "F50YLauncher",
@@ -1970,6 +2175,7 @@ def build_all() -> tuple[str, str]:
         res_files={"xml/method.xml": IME_METHOD_XML},
     )
     build_convx()
+    build_youtube()
     return l_apk, i_apk
 
 

@@ -2,7 +2,7 @@
 
 Genuine **Android 6.0.1 (`CyanogenMod 13 / armeabi-v7a`)** port, **F50Y DroidOS 1.0**, pure-Python Qualcomm **EDL 9008** (`Sahara` + `Firehose`) backup/flasher, and **Alpine Linux 3.20** toolkit for the **LYF F50Y / JioPhone F50Y** (`Qualcomm MSM8909`, `armv7l`, Linux `3.10.49`).
 
-> **Highlights:** Native `240x320` **RGB565** hardware LCD support (zero stripes), **Hardware `scrcpy` & `screenrecord` (`RGBA_8888` VirtualDisplay GPU FBO hook)**, **30s Auto-Lock + Genuine Android Swipe Lock Screen** (`OK` / `Up` keypad unlock), **Borderless Home Screen & 3x4 App Menu (`F50YLauncher` v4)** with **Live Music Controls below the Clock**, **Convx Music (`YouTube Music + Offline MP3`)**, **Custom D-Pad Recents Manager (`[X]` close per-app & Close All)**, **Bluetooth** (`CM13` Bluedroid HAL), **Wi-Fi**, **Camera (`Snap` + `Gallery2`)**, **WebView Browser (`Lightning`)**, **Aurora Store**, **T9 Keypad IME (`F50YKeyIME`)**, **Smart Keypad & Mouse Cursor Daemon (`f50y_keyd`)**, **Wireless ADB (`:5555`)**, and **F50Y Web Monitor & Live Cast**.
+> **Highlights:** Native `240x320` **RGB565** hardware LCD support (zero stripes), **Hardware `scrcpy` & `screenrecord` (`RGBA_8888` VirtualDisplay GPU FBO hook)**, **30s Auto-Lock + Genuine Android Swipe Lock Screen** (`OK` / `Up` keypad swipe unlock), **Native YouTube (`YouTube.apk` — 240p/360p H.264+AAC hardware playback, T9 Search, Saved Watchlist & Up Next)**, **Menu Call/Soft-L Custom App Uninstaller (`Yes`/`No` popup)**, **Borderless Home Screen & 3x4 App Menu (`F50YLauncher` v4)** with **Live Music Controls below the Clock**, **Convx Music (`YouTube Music + Offline MP3`)**, **Custom D-Pad Recents Manager (`[X]` close per-app & Close All)**, **Bluetooth** (`CM13` Bluedroid HAL), **Wi-Fi**, **Camera (`Snap` + `Gallery2`)**, **WebView Browser (`Lightning`)**, **Aurora Store**, **T9 Keypad IME (`F50YKeyIME`)**, **Smart Keypad & Mouse Cursor Daemon (`f50y_keyd`)**, **Wireless ADB (`:5555`)**, and **F50Y Web Monitor & Live Cast**.
 
 ---
 
@@ -16,9 +16,13 @@ Genuine **Android 6.0.1 (`CyanogenMod 13 / armeabi-v7a`)** port, **F50Y DroidOS 
 | :---: | :---: | :---: |
 | ![Convx Music Search](docs/screenshots/convx_search.png) | ![D-Pad Recents Manager](docs/screenshots/recents.png) | ![Power Menu](docs/screenshots/power_menu.png) |
 
-| Clean Borderless Home |
+| Clean Borderless Home | YouTube Home & Categories | YouTube 240p/360p Player |
+| :---: | :---: | :---: |
+| ![Home Screen Idle](docs/screenshots/home_idle.png) | ![YouTube Home](docs/screenshots/youtube_home.png) | ![YouTube Player](docs/screenshots/youtube_player.png) |
+
+| Menu Call / Soft-L Uninstall |
 | :---: |
-| ![Home Screen Idle](docs/screenshots/home_idle.png) |
+| ![Menu Uninstall Dialog](docs/screenshots/menu_uninstall.png) |
 
 ---
 
@@ -42,7 +46,8 @@ Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`,
     - Hold **`3s` anywhere** -> **Instant Home** (`KEY_HOME` fires at 3.0s without needing release)
     - Hold **`5s` anywhere** -> **Power Menu** (`Power off / Reboot / Airplane mode`)
   - **Soft Left (`139`):**
-    - Short tap -> **Cycle Status Bar** (`1st` = Notification shade, `2nd` = Quick Settings toggles, `3rd` = Close)
+    - Short tap in **Apps Menu (`MenuActivity`)** on a custom app -> **Uninstall Pop-up (`Yes` / `No`)** (`Call` button does the same!)
+    - Short tap everywhere else -> **Cycle Status Bar** (`1st` = Notification shade, `2nd` = Quick Settings toggles, `3rd` = Close)
     - Hold **`>= 600ms`** -> **Options Menu (`KEY_MENU`)**
   - **Soft Right (`158`):**
     - Short tap -> **Back**
@@ -50,8 +55,9 @@ Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`,
   - **Green Call (`231`):** Opens **F50Y Dialpad** / dials selected number
   - **`*` Key (`522`):** Short = `*` | **Hold `>= 450ms` = Volume Dialog Mode** (`Up/Down` adjusts volume)
   - **`#` Key (`523`):** Short = `#` / T9 mode (`abc` / `ABC` / `123`) | **Hold `>= 550ms` = Toggle D-Pad Mouse Cursor Mode** (D-Pad glides cursor @ 60Hz, Center OK = Left Click, `*` = Scroll Up, `#` = Scroll Down)
-- **Built-in Keypad Apps (`tools/f50y_android_apps.py` & `tools/f50y_convx_app.py`):**
-  - `F50YLauncher.apk` (`com.f50y.launcher` v4): Borderless `240x320` Home Screen with live **Clock + Seconds**, **Now Playing controls (`<< Prev | Play/Pause | Next >>`)** directly below the clock, separated **`MenuActivity`** borderless 3x4 app grid, D-pad **`RecentsActivity`** task manager, and built-in **QVGA Dialpad (`DialpadActivity`)** with live contact search.
+- **Built-in Keypad Apps (`tools/f50y_android_apps.py`, `tools/f50y_convx_app.py`, & `tools/f50y_youtube_app.py`):**
+  - `F50YLauncher.apk` (`com.f50y.launcher` v4): Borderless `240x320` Home Screen with live **Clock + Seconds**, **Now Playing controls (`<< Prev | Play/Pause | Next >>`)** directly below the clock, separated **`MenuActivity`** borderless 3x4 app grid (with **Call / Soft-L custom app Uninstall `Yes`/`No` popup**), D-pad **`RecentsActivity`** task manager, and built-in **QVGA Dialpad (`DialpadActivity`)** with live contact search.
+  - `YouTube.apk` (`com.f50y.youtube`): Native hardware-accelerated H.264 (`240p` / `360p` / `144p`) + AAC player with loopback range proxy, Home/Category feeds (`All`, `Music`, `Tech`, `Gaming`, `Cricket`, `News`), T9 Search with infinite continuation pagination, Saved Watchlist, `OK` Play/Pause, `Left/Right` `±10s` seek, `#` Zoom, and Up Next related feed.
   - `ConvxMusic.apk` (`com.convx.music` v2.1): Lightweight YouTube Music streamer & offline MP3 player (`160k AAC` background playback with loopback proxy), featuring clean Queue/Up-Next info (no lyrics clutter), **unlimited Radio Up-Next auto-loading (`youtubei/v1/next`) & infinite Search/Home pagination**, and an auto-focused **`2.Search`** tab (press **OK** to search or **Down** for Quick Picks, plus quick **Search** header button).
   - `F50YKeyIME.apk` (`com.f50y.ime` v2): Multi-tap `abc` / `ABC` / `123` hardware keypad IME.
 - **Bundled / Optional Apps:**
@@ -69,6 +75,7 @@ Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`,
 | `tools/f50y_android_port.py` | End-to-end Android 6.0.1 (`CM13`) ROM builder (`--fetch-apps`, `--build-only`, `--pack-on-phone`, `--flash`) |
 | `tools/f50y_android_apps.py` | Compiles `F50YLauncher.apk` (Home, `MenuActivity`, `RecentsActivity`, `DialpadActivity`) and `F50YKeyIME.apk` |
 | `tools/f50y_convx_app.py` | Compiles `ConvxMusic.apk` (F50Y QVGA port inspired by [cosmictaserdev-creator/Convx](https://github.com/cosmictaserdev-creator/Convx)) |
+| `tools/f50y_youtube_app.py` | Compiles `YouTube.apk` (native H.264/AAC YouTube client with T9 Search, Home categories, Up Next & D-pad controls) |
 | `tools/f50y_keyd.c` | Native ARMv7 `evdev`/`uinput` daemon for smart Red key, Soft-R Recents, Soft-L StatusBar, and `#` Mouse Mode |
 | `tools/f50y_sfhook.c` | PIC Thumb-2 SurfaceFlinger hook enabling `RGBA_8888` VirtualDisplay (`scrcpy` / `screenrecord`) alongside RGB565 LCD |
 | `tools/f50y_vinput.c` | Native ARMv7 `uinput` pointer/touch/key bridge for F50Y Web Cast |

@@ -748,6 +748,9 @@ if [ ! -f /data/.f50y_android_init ]; then
         pm grant com.f50y.launcher android.permission.CALL_PHONE 2>/dev/null || true
         pm grant com.f50y.launcher android.permission.READ_CONTACTS 2>/dev/null || true
         pm grant com.convx.music android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true
+        if [ -f /system/etc/f50y_apks/YouTube.apk ]; then
+          pm install -r /system/etc/f50y_apks/YouTube.apk >/dev/null 2>&1 || true
+        fi
         ime enable com.f50y.ime/.F50YKeyIME
         ime set com.f50y.ime/.F50YKeyIME
         touch /data/.f50y_android_init
@@ -1004,6 +1007,9 @@ def build_system_tar(launcher_apk: str, ime_apk: str) -> str:
     convx_apk = os.path.join(ROOT_DIR, "custom", "android_apps_build", "ConvxMusic.apk")
     if os.path.isfile(convx_apk):
         put_file("app/ConvxMusic/ConvxMusic.apk", open(convx_apk, "rb").read(), 0o644)
+    yt_apk = os.path.join(ROOT_DIR, "custom", "android_apps_build", "YouTube.apk")
+    if os.path.isfile(yt_apk):
+        put_file("etc/f50y_apks/YouTube.apk", open(yt_apk, "rb").read(), 0o644)
 
     put_dir("lost+found", 0o700)
 
