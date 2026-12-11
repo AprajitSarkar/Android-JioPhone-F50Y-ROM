@@ -53,7 +53,8 @@ Measured directly on live hardware (`F50Y`) and stock firmware dumps:
 | `tools/f50y_app_installer.py` | DevTools socket (`listTabs` / `webappsActor` / `settingsActor`) client over USB ADB for app `.zip` install & live settings |
 | `tools/f50y_customize_one_shot.py` | End-to-end automated workflow: EDL `boot_unlocked.img` flash -> root ADB `/system` overlay push -> live DevTools verification |
 | `tools/f50y_ext4.py` | Pure-Python read-only EXT4 image inspector/extractor |
-| `tools/f50y_gui.py` & `tools/f50y_web.py` | Real-time Windows SetupAPI/USB `9008`/`900E`/`ADB` desktop & web monitor (`127.0.0.1:8765`) |
+| `tools/f50y_gui.py` & `tools/f50y_web.py` | Real-time Windows SetupAPI/USB `9008`/`900E`/`ADB` desktop & web monitor (`127.0.0.1:8765`) with live screen cast |
+| `tools/f50y_cast.py` | scrcpy alternative for KaiOS/Gonk: streams live `240x320` DevTools screenshots (`MJPEG`) & injects `/dev/input/event*` keypad controls |
 | `tools/f50y_fetch_apps.py` | Fetches & installs curated open-source KaiOS `.zip` games/utilities (`Frogr`, `Pak-Man`, `User's Sudoku`, `Wallace Toolbox`) |
 | `custom/rom_manifest.json` | Bloat removal list & custom app registry manifest |
 
