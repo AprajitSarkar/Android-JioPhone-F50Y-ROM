@@ -262,49 +262,91 @@ STANDALONE_HTML = r"""<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0d1117">
 <title>F50Y Cast - Screen Mirror & Remote</title>
 <style>
-  body { margin:0; font-family: Segoe UI, system-ui, sans-serif; background:#0d1117; color:#e6edf3; padding:18px; display:flex; gap:20px; justify-content:center; align-items:flex-start; flex-wrap:wrap; }
-  .panel { background:#161b22; border:1px solid #30363d; border-radius:14px; padding:16px; }
-  .screen-wrap { position:relative; width:300px; height:400px; background:#000; border:3px solid #238636; border-radius:10px; overflow:hidden; cursor:pointer; }
-  #scr { width:100%; height:100%; object-fit:contain; image-rendering:pixelated; display:block; }
-  .meta { font-family:Consolas, monospace; font-size:12px; color:#8b949e; margin-top:8px; display:flex; justify-content:space-between; }
-  .kpad { display:grid; grid-template-columns:repeat(3, 86px); gap:8px; margin-top:10px; }
-  button { background:#21262d; color:#e6edf3; border:1px solid #30363d; border-radius:8px; padding:10px 6px; font-weight:700; cursor:pointer; font-size:13px; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; padding:0; width:100%; height:100%; background:#0d1117; color:#e6edf3; font-family:Segoe UI, system-ui, sans-serif; touch-action:manipulation; user-select:none; }
+  .app { width:100%; min-height:100dvh; padding:14px; display:flex; gap:18px; justify-content:center; align-items:flex-start; flex-wrap:wrap; }
+  .panel { background:#161b22; border:1px solid #30363d; border-radius:14px; padding:12px; }
+  .left-col { display:flex; flex-direction:column; gap:8px; }
+  .topbar { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  .screen-wrap { position:relative; width:300px; height:400px; background:#000; border:2px solid #238636; border-radius:10px; overflow:hidden; cursor:pointer; display:flex; align-items:center; justify-content:center; }
+  #scr { width:100%; height:100%; max-width:100%; max-height:100%; object-fit:contain; image-rendering:pixelated; display:block; }
+  .meta { font-family:Consolas, monospace; font-size:11px; color:#8b949e; display:flex; justify-content:space-between; }
+  .kpad { display:grid; grid-template-columns:repeat(3, 86px); gap:6px; }
+  button { background:#21262d; color:#e6edf3; border:1px solid #30363d; border-radius:8px; padding:9px 6px; font-weight:700; cursor:pointer; font-size:13px; touch-action:manipulation; }
   button:hover { background:#30363d; }
   button:active { background:#238636; }
   .pri { background:#1f6feb; border-color:#388bfd; }
   .ok { background:#0f766e; border-color:#14b8a6; }
   .red { background:#991b1b; border-color:#ef4444; }
   .grn { background:#166534; border-color:#22c55e; }
+  .sm { padding:6px 8px; font-size:11px; }
+  .kb-lbl { font-size:11px; margin-left:auto; }
+  #floatExit { display:none; position:fixed; top:10px; right:10px; z-index:99; background:rgba(22,27,34,0.82); backdrop-filter:blur(6px); }
+
+  /* Full-screen / Screen-Only fit mode (works inside Chrome fullscreen and standalone) */
+  body.screen-only .app { padding:0; height:100dvh; overflow:hidden; }
+  body.screen-only .left-col { width:100vw; height:100dvh; border:0; border-radius:0; padding:4px; gap:4px; }
+  body.screen-only .topbar, body.screen-only .meta, body.screen-only .kpad-panel { display:none; }
+  body.screen-only .screen-wrap { width:100%; height:100%; flex:1; border:0; border-radius:0; }
+  body.screen-only #scr { width:100%; height:100%; max-width:100%; max-height:100%; }
+  body.screen-only #floatExit { display:flex; gap:6px; }
+
+  /* Mobile viewport lock: entire F50Y LCD + complete keypad ALWAYS fit inside 100dvh with zero scroll */
+  @media (max-width: 760px) {
+    html, body { height:100dvh; overflow:hidden; }
+    .app { height:100dvh; min-height:0; padding:6px; flex-direction:column; flex-wrap:nowrap; gap:6px; align-items:stretch; }
+    .left-col { flex:1 1 0; min-height:0; padding:6px; gap:4px; border-radius:10px; }
+    .topbar { flex:0 0 auto; gap:4px; flex-wrap:nowrap; }
+    .topbar button { padding:5px 7px; font-size:11px; white-space:nowrap; }
+    .kb-lbl { display:none; }
+    .screen-wrap { flex:1 1 0; min-height:0; width:100%; height:auto; border-width:2px; border-radius:8px; }
+    #scr { width:100%; height:100%; max-width:100%; max-height:100%; }
+    .meta { flex:0 0 auto; font-size:10px; }
+    .kpad-panel { flex:0 0 auto; width:100%; padding:6px; border-radius:10px; }
+    .kpad-title { display:none; }
+    .kpad { grid-template-columns:repeat(3, 1fr); gap:4px; }
+    .kpad button { padding:6px 2px; font-size:12px; min-height:30px; border-radius:6px; }
+  }
 </style>
 </head>
 <body>
-  <div class="panel">
-    <div style="display:flex;gap:8px;margin-bottom:10px;align-items:center;">
-      <button class="pri" onclick="startCast()">▶ Start Cast</button>
+<div id="floatExit">
+  <button class="sm" onclick="toggleScreenOnly()">⌨ Keypad</button>
+  <button class="sm" onclick="toggleFullscreen()">✕ Exit Full</button>
+</div>
+<div class="app">
+  <div class="panel left-col">
+    <div class="topbar">
+      <button class="pri" onclick="startCast()">▶ Cast</button>
       <button onclick="stopCast()">■ Stop</button>
-      <label style="font-size:12px;margin-left:auto;"><input type="checkbox" id="kb" checked> Keyboard</label>
+      <button onclick="k('POWER')" title="Wake or Sleep display">⏻</button>
+      <button onclick="toggleFullscreen()" id="fsBtn" title="Fullscreen Mode">⛶ Full</button>
+      <button onclick="toggleScreenOnly()" title="Hide Keypad / Screen Only">📱 Fit</button>
+      <label class="kb-lbl"><input type="checkbox" id="kb" checked> Keys</label>
     </div>
-    <div class="screen-wrap" onclick="screenClick(event)" title="Click top=Up, center=OK, bottom left/mid/right=Softkeys">
-      <img id="scr" alt="Click Start Cast to mirror F50Y">
+    <div class="screen-wrap" onclick="screenClick(event)" title="Tap top=Up, center=OK, bottom left/mid/right=Softkeys">
+      <img id="scr" alt="Tap Cast to mirror F50Y">
     </div>
     <div class="meta"><span id="st">Idle</span><span id="fps">0 FPS</span></div>
   </div>
-  <div class="panel">
-    <div style="font-weight:700;margin-bottom:6px;">F50Y Remote Keypad</div>
+  <div class="panel kpad-panel">
+    <div class="kpad-title" style="font-weight:700;margin-bottom:6px;">F50Y Remote Keypad</div>
     <div class="kpad">
-      <button onclick="k('SOFT_LEFT')">Soft Left</button><button onclick="k('UP')">▲ Up</button><button onclick="k('SOFT_RIGHT')">Soft Right</button>
+      <button onclick="k('SOFT_LEFT')">Soft L</button><button onclick="k('UP')">▲ Up</button><button onclick="k('SOFT_RIGHT')">Soft R</button>
       <button onclick="k('LEFT')">◀ Left</button><button class="ok" onclick="k('OK')">OK</button><button onclick="k('RIGHT')">Right ▶</button>
-      <button onclick="k('CALL')" class="grn">📞 Call</button><button onclick="k('DOWN')">▼ Down</button><button class="red" onclick="k('BACK')">✕ Back/End</button>
-      <button onclick="k('SOFT_LEFT')">◀ Back</button><button onclick="k('POWER')">⏻ Wake/Sleep</button><button onclick="k('SOFT_RIGHT')">Options ▶</button>
+      <button onclick="k('CALL')" class="grn">📞 Call</button><button onclick="k('DOWN')">▼ Down</button><button class="red" onclick="k('BACK')">✕ Back</button>
       <button onclick="k('1')">1</button><button onclick="k('2')">2 abc</button><button onclick="k('3')">3 def</button>
       <button onclick="k('4')">4 ghi</button><button onclick="k('5')">5 jkl</button><button onclick="k('6')">6 mno</button>
       <button onclick="k('7')">7 pqrs</button><button onclick="k('8')">8 tuv</button><button onclick="k('9')">9 wxyz</button>
       <button onclick="k('STAR')">*</button><button onclick="k('0')">0</button><button onclick="k('POUND')">#</button>
     </div>
   </div>
+</div>
 <script>
 const KEY_BIND = {
   ArrowUp:'UP', ArrowDown:'DOWN', ArrowLeft:'LEFT', ArrowRight:'RIGHT',
@@ -315,6 +357,21 @@ const KEY_BIND = {
 async function k(name){ await fetch('/cast/key',{method:'POST',body:JSON.stringify({key:name})}); }
 function startCast(){ scr.src='/cast.mjpg?t='+Date.now(); fetch('/cast/start',{method:'POST'}); }
 function stopCast(){ fetch('/cast/stop',{method:'POST'}); scr.removeAttribute('src'); }
+function toggleScreenOnly(){ document.body.classList.toggle('screen-only'); }
+async function toggleFullscreen(){
+  try {
+    if (!document.fullscreenElement) {
+      await (document.documentElement.requestFullscreen ? document.documentElement.requestFullscreen() : document.body.webkitRequestFullscreen());
+    } else {
+      await document.exitFullscreen();
+    }
+  } catch(e) {
+    toggleScreenOnly();
+  }
+}
+document.addEventListener('fullscreenchange', ()=>{
+  fsBtn.textContent = document.fullscreenElement ? '⛶ Exit' : '⛶ Full';
+});
 function screenClick(e){
   const r=e.currentTarget.getBoundingClientRect(), x=(e.clientX-r.left)/r.width, y=(e.clientY-r.top)/r.height;
   if(y>0.85){ k(x<0.33?'SOFT_LEFT':(x>0.67?'SOFT_RIGHT':'OK')); }
