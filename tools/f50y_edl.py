@@ -203,7 +203,7 @@ class FirehoseClient:
 
     def _read_chunk(self, timeout_s: float = 5.0) -> bytes:
         self.ser.timeout = timeout_s
-        chunk = self.ser.read(max(4096, self.ser.in_waiting or 0))
+        chunk = self.ser.read(self.ser.in_waiting or 1)
         if not chunk:
             raise TimeoutError("Firehose read timed out")
         return chunk
@@ -363,7 +363,7 @@ class FirehoseClient:
                         rate = (done_bytes / (1024 * 1024)) / max(0.01, time.time() - t0)
                         print(f"    {done_bytes // (1024 * 1024)}/{total_bytes // (1024 * 1024)} MB ({pct}%) {rate:.2f} MB/s", flush=True)
 
-    def program_bytes(self, start_sector: int, data: bytes, chunk_sectors: int = 512, label: str = "image") -> str:
+    def program_bytes(self, start_sector: int, data: bytes, chunk_sectors: int = 1024, label: str = "image") -> str:
         """Write bytes aligned to 512-byte sectors via Firehose <program> and return SHA-256 of written payload."""
         import hashlib
         rem = len(data) % self.sector_size
@@ -402,7 +402,7 @@ class FirehoseClient:
             done_bytes = done_sectors * self.sector_size
             if total_bytes >= 512 * 1024:
                 pct = (done_bytes * 100) // total_bytes
-                if pct >= last_pct + 20 or done_sectors == num_sectors:
+                if pct >= last_pct + 5 or done_sectors == num_sectors:
                     last_pct = pct
                     rate = (done_bytes / (1024 * 1024)) / max(0.01, time.time() - t0)
                     print(f"    [{label}] {done_bytes // (1024 * 1024)}/{total_bytes // (1024 * 1024)} MB ({pct}%) {rate:.2f} MB/s", flush=True)

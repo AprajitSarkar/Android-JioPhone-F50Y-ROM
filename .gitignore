@@ -12,6 +12,9 @@ custom/stock_system_inspect/
 custom/userdata_*.json
 custom/f50y_vinput
 custom/f50y_wifi.json
+custom/donors/
+custom/android_*/
+custom/android_system.tar
 
 # Downloaded third-party app zips (fetch locally with tools/f50y_fetch_apps.py)
 apps/*.zip

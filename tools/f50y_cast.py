@@ -129,21 +129,23 @@ class F50YCastSession:
             except Exception:
                 pass
 
-    def _ensure_vinput_binary(self, adb: str, serial: str) -> bool:
+    def _ensure_vinput_binary(self, adb: str, serial: str) -> str | None:
         try:
             chk = subprocess.run(
-                [adb, "-s", serial, "shell", f"[ -x {VINPUT_REMOTE} ] && echo OK || echo MISS"],
+                [adb, "-s", serial, "shell", f"if [ -x /system/xbin/f50y_vinput ]; then echo SYS; elif [ -x {VINPUT_REMOTE} ]; then echo TMP; else echo MISS; fi"],
                 capture_output=True, text=True, timeout=4
             ).stdout.strip()
-            if "OK" in chk:
-                return True
+            if "SYS" in chk:
+                return "/system/xbin/f50y_vinput"
+            if "TMP" in chk:
+                return VINPUT_REMOTE
             if os.path.isfile(VINPUT_LOCAL):
                 subprocess.run([adb, "-s", serial, "push", VINPUT_LOCAL, VINPUT_REMOTE], check=True, timeout=10)
                 subprocess.run([adb, "-s", serial, "shell", f"chmod 0755 {VINPUT_REMOTE}"], check=True, timeout=5)
-                return True
+                return VINPUT_REMOTE
         except Exception:
             pass
-        return False
+        return None
 
     def _ensure_shell(self) -> subprocess.Popen:
         if self._shell_proc is not None and self._shell_proc.poll() is None and self._shell_proc.stdin:
@@ -152,9 +154,10 @@ class F50YCastSession:
         serial = self._serial or ai.find_f50y_adb_serial(adb)
         self._adb, self._serial = adb, serial
 
-        if self._ensure_vinput_binary(adb, serial):
+        vbin = self._ensure_vinput_binary(adb, serial)
+        if vbin:
             p = subprocess.Popen(
-                [adb, "-s", serial, "shell", f"killall f50y_vinput 2>/dev/null; exec {VINPUT_REMOTE}"],
+                [adb, "-s", serial, "shell", f"killall f50y_vinput 2>/dev/null; exec {vbin}"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -328,6 +331,15 @@ class F50YCastSession:
             root = self._root
             if dt is None or not root or "settingsActor" not in root:
                 try:
+                    with self._input_lock:
+                        self._ensure_shell()
+                        vmode = self._vinput_mode
+                    if vmode:
+                        self._write_lines(f"V {1 if int(delta) >= 0 else -1}\n".encode("ascii"))
+                        return self._volume
+                except Exception:
+                    pass
+                try:
                     _, _, temp_dt = ai.connect_devtools(self.local_port)
                     sa = temp_dt.get_root().get("settingsActor")
                     if sa:
@@ -408,11 +420,97 @@ class F50YCastSession:
             buf.extend(chunk)
         return bytes(buf)
 
+    def _run_android_loop(self, adb: str, serial: str) -> None:
+        from PIL import Image
+        try:
+            br = subprocess.run(
+                [adb, "-s", serial, "shell", "cat /sys/class/leds/lcd-backlight/brightness"],
+                capture_output=True, text=True, timeout=4,
+            ).stdout.strip()
+            if br == "0":
+                self.send_key("POWER")
+                time.sleep(0.35)
+        except Exception:
+            pass
+        try:
+            with self._input_lock:
+                self._ensure_shell()
+        except Exception:
+            pass
+
+        cap_proc = subprocess.Popen(
+            [adb, "-s", serial, "exec-out", "while true; do screencap; done"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            creationflags=0x08000000 if os.name == "nt" else 0,
+        )
+        self._stream_mode = "android_live"
+        fps_t0 = time.time()
+        fps_cnt = 0
+        try:
+            assert cap_proc.stdout is not None
+            while True:
+                with self._lock:
+                    if not self._running:
+                        break
+                if time.time() - self._last_viewer > 15.0:
+                    with self._cond:
+                        self._running = False
+                        self._error = ""
+                        self._cond.notify_all()
+                    break
+                hdr = cap_proc.stdout.read(12)
+                if len(hdr) < 12:
+                    raise EOFError("Android screencap stream ended")
+                w, h, _fmt = struct.unpack("<3I", hdr)
+                if not (0 < w <= 1080 and 0 < h <= 1920):
+                    raise ValueError(f"Invalid screencap dimensions: {w}x{h}")
+                need = w * h * 4
+                buf = bytearray()
+                while len(buf) < need:
+                    chunk = cap_proc.stdout.read(need - len(buf))
+                    if not chunk:
+                        raise EOFError("Android screencap frame truncated")
+                    buf.extend(chunk)
+                import io
+                out_j = io.BytesIO()
+                Image.frombytes("RGBA", (w, h), bytes(buf)).convert("RGB").save(out_j, format="JPEG", quality=75)
+                frame = out_j.getvalue()
+                fps_cnt += 1
+                now = time.time()
+                dt_win = now - fps_t0
+                with self._cond:
+                    if dt_win >= 1.0:
+                        self._fps = fps_cnt / dt_win
+                        fps_t0 = now
+                        fps_cnt = 0
+                    self._frame = frame
+                    self._mime = "image/jpeg"
+                    self._seq += 1
+                    self._error = ""
+                    self._cond.notify_all()
+        finally:
+            try:
+                cap_proc.kill()
+            except Exception:
+                pass
+
     def _run_loop(self) -> None:
         dt = None
         root = None
         fast_sock = None
         try:
+            adb = ai.find_adb()
+            serial = ai.find_f50y_adb_serial(adb)
+            self._adb, self._serial = adb, serial
+            # Auto-detect Android OS (no Gecko debugger-socket, zygote32 present)
+            chk = subprocess.run(
+                [adb, "-s", serial, "shell", "[ -S /data/local/debugger-socket ] && echo KAI || ([ -x /system/bin/app_process32 ] && echo AND || echo KAI)"],
+                capture_output=True, text=True, timeout=4,
+            ).stdout.strip()
+            if "AND" in chk:
+                self._run_android_loop(adb, serial)
+                return
             adb, serial, dt = ai.connect_devtools(self.local_port)
             self._adb, self._serial = adb, serial
             root = dt.get_root()
