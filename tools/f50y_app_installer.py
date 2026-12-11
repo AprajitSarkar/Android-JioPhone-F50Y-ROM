@@ -8,12 +8,15 @@ import argparse
 import io
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
 import time
 import zipfile
 
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WIFI_STATE_PATH = os.path.join(ROOT_DIR, "custom", "f50y_wifi.json")
 ADB_CANDIDATES = [
     r"C:\adb\adb.exe",
     r"C:\Program Files\platform-tools\adb.exe",
@@ -29,7 +32,99 @@ def find_adb() -> str:
     raise FileNotFoundError("adb.exe not found")
 
 
-def find_f50y_adb_serial(adb_bin: str) -> str:
+def _load_wifi_cache() -> dict:
+    try:
+        if os.path.isfile(WIFI_STATE_PATH):
+            return json.loads(open(WIFI_STATE_PATH, "r", encoding="utf-8").read())
+    except Exception:
+        pass
+    return {}
+
+
+def save_f50y_wifi_info(adb_bin: str, serial: str) -> dict:
+    info = _load_wifi_cache()
+    try:
+        out = subprocess.check_output([adb_bin, "-s", serial, "shell", "ifconfig wlan0"], text=True, timeout=4)
+        m_ip = re.search(r"inet addr:(\d+\.\d+\.\d+\.\d+)", out)
+        m_mac = re.search(r"HWaddr\s+([0-9A-Fa-f:]{17})", out)
+        if m_ip:
+            info["ip"] = m_ip.group(1)
+        if m_mac:
+            info["mac"] = m_mac.group(1).lower()
+        if info:
+            os.makedirs(os.path.dirname(WIFI_STATE_PATH), exist_ok=True)
+            with open(WIFI_STATE_PATH, "w", encoding="utf-8") as f:
+                json.dump(info, f, indent=2)
+    except Exception:
+        pass
+    return info
+
+
+def _arp_find_ip_by_mac(mac_colon: str) -> str | None:
+    if not mac_colon:
+        return None
+    mac_dash = mac_colon.lower().replace(":", "-")
+    try:
+        out = subprocess.check_output(["arp", "-a"], text=True, timeout=3)
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].lower() in (mac_dash, mac_colon.lower()):
+                return parts[0]
+    except Exception:
+        pass
+    return None
+
+
+def _is_f50y_serial(adb_bin: str, serial: str) -> bool:
+    try:
+        model = subprocess.check_output([adb_bin, "-s", serial, "shell", "getprop", "ro.product.model"], text=True, timeout=4).strip()
+        return model == "F50Y"
+    except Exception:
+        return False
+
+
+def connect_wifi_adb(adb_bin: str, ip: str | None = None) -> str:
+    cache = _load_wifi_cache()
+    cands = []
+    if ip:
+        cands.append(ip.split(":")[0].strip())
+    if cache.get("mac"):
+        arp_ip = _arp_find_ip_by_mac(cache["mac"])
+        if arp_ip and arp_ip not in cands:
+            cands.append(arp_ip)
+    if cache.get("ip") and cache["ip"] not in cands:
+        cands.append(cache["ip"])
+    for cand in cands:
+        target = f"{cand}:5555"
+        try:
+            subprocess.run([adb_bin, "connect", target], capture_output=True, text=True, timeout=3)
+            if _is_f50y_serial(adb_bin, target):
+                save_f50y_wifi_info(adb_bin, target)
+                return target
+        except Exception:
+            pass
+    raise RuntimeError(f"Wi-Fi ADB not reachable ({cands or ['no cached IP']})")
+
+
+def switch_to_wifi_adb(adb_bin: str, serial: str | None = None) -> str:
+    s = serial or find_f50y_adb_serial(adb_bin)
+    info = save_f50y_wifi_info(adb_bin, s)
+    ip = info.get("ip")
+    if not ip:
+        raise RuntimeError("F50Y wlan0 has no IPv4 address. Connect F50Y to Wi-Fi first.")
+    if ":" not in s:
+        subprocess.run([adb_bin, "-s", s, "tcpip", "5555"], check=True, timeout=8)
+        time.sleep(1.8)
+    target = f"{ip}:5555"
+    for _ in range(5):
+        subprocess.run([adb_bin, "connect", target], capture_output=True, text=True, timeout=4)
+        if _is_f50y_serial(adb_bin, target):
+            return target
+        time.sleep(0.8)
+    raise RuntimeError(f"Enabled tcpip 5555 on F50Y, but adb connect {target} timed out")
+
+
+def find_f50y_adb_serial(adb_bin: str, try_wifi: bool = True) -> str:
     out = subprocess.check_output([adb_bin, "devices"], text=True, stderr=subprocess.STDOUT)
     devs = []
     for line in out.splitlines()[1:]:
@@ -38,15 +133,18 @@ def find_f50y_adb_serial(adb_bin: str) -> str:
             devs.append(parts[0])
     for s in devs:
         if KNOWN_F50Y_SERIAL and s.lower() == KNOWN_F50Y_SERIAL:
+            save_f50y_wifi_info(adb_bin, s)
             return s
     for s in devs:
+        if _is_f50y_serial(adb_bin, s):
+            save_f50y_wifi_info(adb_bin, s)
+            return s
+    if try_wifi:
         try:
-            model = subprocess.check_output([adb_bin, "-s", s, "shell", "getprop", "ro.product.model"], text=True, timeout=4).strip()
-            if model == "F50Y":
-                return s
+            return connect_wifi_adb(adb_bin)
         except Exception:
             pass
-    raise RuntimeError(f"F50Y not found in ADB devices (found: {devs})")
+    raise RuntimeError(f"F50Y not found in ADB devices (found: {devs}). Plug USB once & click Wi-Fi, or turn on Wi-Fi ADB on phone.")
 
 
 class DevToolsClient:

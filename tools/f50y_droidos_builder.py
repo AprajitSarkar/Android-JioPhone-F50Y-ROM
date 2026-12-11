@@ -623,11 +623,11 @@ html, body {
     }
   }
 
-  var QS_KEYS = ["wifi.enabled", "tethering.wifi.enabled", "ril.data.enabled", "bluetooth.enabled", "flashlight", "debugger.remote-mode", "open.settings"];
+  var QS_KEYS = ["wifi.enabled", "tethering.wifi.enabled", "ril.data.enabled", "bluetooth.enabled", "flashlight", "f50y.wifiadb", "debugger.remote-mode", "open.settings"];
   function loadSettings() {
     if (!navigator.mozSettings) return;
     var lock = navigator.mozSettings.createLock();
-    ["wifi.enabled", "tethering.wifi.enabled", "ril.data.enabled", "bluetooth.enabled", "debugger.remote-mode", "deviceinfo.os"].forEach(function(k) {
+    ["wifi.enabled", "tethering.wifi.enabled", "ril.data.enabled", "bluetooth.enabled", "f50y.wifiadb", "debugger.remote-mode", "deviceinfo.os"].forEach(function(k) {
       var r = lock.get(k);
       r.onsuccess = function() {
         state.settings[k] = r.result[k];
@@ -682,6 +682,7 @@ html, body {
       { label: "Mobile Data", val: state.settings["ril.data.enabled"] ? "ON" : "OFF", on: !!state.settings["ril.data.enabled"] },
       { label: "Bluetooth", val: state.settings["bluetooth.enabled"] ? "ON" : "OFF", on: !!state.settings["bluetooth.enabled"] },
       { label: "Flashlight", val: state.flashOn ? "ON" : "OFF", on: state.flashOn },
+      { label: "Wi-Fi ADB", val: state.settings["f50y.wifiadb"] ? "ON:5555" : "USB", on: !!state.settings["f50y.wifiadb"] },
       { label: "ADB DevTools", val: state.settings["debugger.remote-mode"] === "adb-devtools" ? "FULL" : "ADB", on: state.settings["debugger.remote-mode"] === "adb-devtools" },
       { label: "System Settings", val: "OPEN", on: true }
     ];
@@ -998,6 +999,24 @@ def build_droidos_overlay() -> dict:
       onStopListening: function() {}
     });
     window.__f50yCastSrv = srv;
+  } catch (e) {}
+})();
+
+;(function initDroidOSWifiAdb() {
+  try {
+    if (typeof SettingsListener === "undefined") return;
+    SettingsListener.observe("f50y.wifiadb", false, function(en) {
+      try {
+        let sh = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+        sh.initWithPath("/system/bin/sh");
+        let proc = Cc["@mozilla.org/process/util;1"].createInstance(Ci.nsIProcess);
+        proc.init(sh);
+        let cmd = en
+          ? "setprop service.adb.tcp.port 5555; stop adbd; start adbd"
+          : "setprop service.adb.tcp.port -1; stop adbd; start adbd";
+        proc.run(false, ["-c", cmd], 2);
+      } catch (e) {}
+    });
   } catch (e) {}
 })();
 """

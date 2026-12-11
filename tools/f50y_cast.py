@@ -220,6 +220,8 @@ class F50YCastSession:
                     return
                 except Exception:
                     self._close_shell()
+                    self._serial = None
+                    self._adb = None
                     if attempt == 1:
                         raise
 
@@ -520,6 +522,46 @@ class F50YCastSession:
                 except Exception:
                     pass
             self._close_shell()
+            self._serial = None
+            self._adb = None
+
+    def connect_wifi(self, ip: str | None = None) -> dict:
+        try:
+            from f50y_app_installer import connect_wifi_adb, find_adb, switch_to_wifi_adb
+        except ImportError:
+            from tools.f50y_app_installer import connect_wifi_adb, find_adb, switch_to_wifi_adb
+
+        adb = find_adb()
+        if not adb:
+            return {"ok": False, "error": "adb.exe not found"}
+        self._adb = adb
+        target_ip = (ip or "").strip() or None
+        serial = ""
+        err = ""
+        if target_ip:
+            try:
+                serial = connect_wifi_adb(adb, ip=target_ip) or ""
+            except Exception as exc:
+                err = str(exc)
+        if not serial:
+            try:
+                serial = switch_to_wifi_adb(adb) or ""
+            except Exception as exc:
+                err = str(exc)
+        if not serial:
+            try:
+                serial = connect_wifi_adb(adb, ip=target_ip) or ""
+            except Exception as exc:
+                err = str(exc)
+        if serial:
+            self._close_shell()
+            self._serial = serial
+            return {"ok": True, "serial": serial}
+        hint = "Plug USB briefly once to enable Wi-Fi ADB (adb tcpip 5555), or toggle Wi-Fi ADB on phone"
+        return {
+            "ok": False,
+            "error": f"{err}. {hint}" if err else hint,
+        }
 
 
 STANDALONE_HTML = r"""<!doctype html>
@@ -601,6 +643,7 @@ STANDALONE_HTML = r"""<!doctype html>
     <div class="topbar">
       <button class="pri" onclick="startCast()">▶ Cast</button>
       <button onclick="stopCast()">■ Stop</button>
+      <button id="wifiBtn" onclick="goWifi()" title="Switch/Connect Wi-Fi ADB">📶 Wi-Fi</button>
       <button data-key="POWER" title="Wake/Sleep">⏻</button>
       <button onclick="vol(-1)" title="Volume Down">🔉</button>
       <button onclick="vol(1)" title="Volume Up">🔊</button>
@@ -840,6 +883,26 @@ makeJoystick(joyDpad, knobDpad, (x, y) => {
 
 function startCast(){ scr.src='/cast.mjpg?t='+Date.now(); fetch('/cast/start',{method:'POST'}); setTimeout(fitStage, 50); }
 function stopCast(){ fetch('/cast/stop',{method:'POST'}); scr.removeAttribute('src'); }
+async function goWifi(){
+  const b = document.getElementById('wifiBtn');
+  if(b){ b.disabled = true; b.textContent = '⏳ Wi-Fi...'; }
+  try{
+    const r = await fetch('/cast/wifi',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const d = await r.json();
+    if(d.ok){
+      if(b) b.textContent = '📶 ' + (d.serial||'Wi-Fi').split(':')[0];
+      startCast();
+    }else{
+      if(b) b.textContent = '📶 Wi-Fi';
+      alert('Wi-Fi ADB failed: ' + (d.error || 'Unknown error'));
+    }
+  }catch(e){
+    if(b) b.textContent = '📶 Wi-Fi';
+    alert('Wi-Fi request failed: ' + e);
+  }finally{
+    if(b) b.disabled = false;
+  }
+}
 function toggleScreenOnly(){ document.body.classList.toggle('screen-only'); setTimeout(fitStage, 30); }
 async function toggleFullscreen(){
   try {
@@ -984,6 +1047,15 @@ def handle_cast_post(handler: BaseHTTPRequestHandler, cast: F50YCastSession, raw
         nv = cast.set_volume(int(data.get("delta", 1)))
         body = json.dumps({"vol": nv}).encode("utf-8")
         handler.send_response(200)
+        handler.send_header("Content-Type", "application/json")
+        handler.end_headers()
+        handler.wfile.write(body)
+        return True
+    if path == "/cast/wifi":
+        data = json.loads(raw.decode("utf-8") or "{}")
+        res = cast.connect_wifi(data.get("ip"))
+        body = json.dumps(res).encode("utf-8")
+        handler.send_response(200 if res.get("ok") else 400)
         handler.send_header("Content-Type", "application/json")
         handler.end_headers()
         handler.wfile.write(body)
