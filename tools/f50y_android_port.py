@@ -40,6 +40,8 @@ DONOR_SYS = os.path.join(ROOT_DIR, "custom", "donors", "jalebi_unpacked", "jaleb
 DONOR_BOOT = os.path.join(ROOT_DIR, "custom", "donors", "jalebi_unpacked", "boot.img")
 DONOR_FILE_CONTEXTS = os.path.join(ROOT_DIR, "custom", "donors", "jalebi_unpacked", "file_contexts")
 VINPUT_BIN = os.path.join(ROOT_DIR, "custom", "f50y_vinput")
+KEYD_BIN = os.path.join(ROOT_DIR, "custom", "f50y_keyd")
+APPS_DIR = os.path.join(ROOT_DIR, "apps")
 
 OUT_BOOT = os.path.join(ROOT_DIR, "custom", "boot_android.img")
 OUT_TAR = os.path.join(ROOT_DIR, "custom", "android_system.tar")
@@ -49,29 +51,17 @@ OUT_SYS = os.path.join(ROOT_DIR, "custom", "system_android.img")
 SYS_BLOCKS = 203178
 BLK_SIZE = 4096
 
-# Core Android/CM13 shared libs proven 100% ABI-clean with F50Y MSM8909 HALs + Adreno + RIL
-JAL_CORE_LIBS = {
-    "libsurfaceflinger.so", "libsurfaceflinger_ddmconnection.so", "libinputflinger.so",
-    "libinputservice.so", "libandroid_runtime.so", "libandroid_servers.so",
-    "libart.so", "libart-compiler.so", "libart-disassembler.so", "libvixl.so",
-    "libjavacore.so", "libjavacrypto.so", "libnativehelper.so", "libnativebridge.so",
-    "libsigchain.so", "libNimsWrap.so", "libwifi-service.so", "libcmsdk_platform_jni.so",
-    "libgui.so", "libui.so", "libinput.so", "libhwui.so", "libskia.so",
-    "libandroid.so", "libandroidfw.so", "libminikin.so", "libharfbuzz_ng.so",
-    "libmedia_jni.so", "libmediandk.so", "libsqlite_jni.so", "libjnigraphics.so",
-    "libbluetooth_jni.so", "libaudioeffect_jni.so", "libdefcontainer_jni.so",
-    "libframesequence.so", "libgiftranscode.so", "libjni_terminal.so",
-    "libwebviewchromium_loader.so", "libwebviewchromium_plat_support.so",
-    "libpac.so", "libjni_pacprocessor.so", "libpagemap.so", "libpdfium.so",
-    "libsoundpool.so", "libdrmframework.so", "libdrmframework_jni.so",
-    "libemoji.so", "libmemtrack.so", "libRS.so", "libRScpp.so", "libRSSupport.so",
-    "libbcinfo.so", "libbcc.so", "libLLVM.so", "librs_jni.so", "librsjni.so",
-    "librtp_jni.so", "libttscompat.so", "libimg_utils.so", "libexif.so",
-    "libfilterfw.so", "libfilterpack_imageproc.so", "libstagefright_http_support.so",
-    "libcmaudio_jni.so", "libcutils.so", "libutils.so", "libbinder.so", "liblog.so",
-    "libsensorservice.so", "libcamera_client.so", "libcameraservice.so", "libmedia.so",
-    "libhardware_legacy.so", "libmtp.so", "libEGL.so", "libGLESv1_CM.so",
-    "libGLESv2.so", "libGLESv3.so",
+# F50Y MSM8909 Qualcomm BSP/HAL libraries to preserve over Jalebi;
+# ALL other overlapping /system/lib/*.so MUST come from Jalebi so Bionic libc/linker/C++/ART ABI matches.
+F50Y_HAL_LIBS = {
+    "libQWiFiSoftApCfg.so", "libc2dcolorconvert.so", "libhdmi.so", "libmemalloc.so",
+    "liboverlay.so", "libqdMetaData.so", "libqdutils.so", "libqservice.so",
+    "libqomx_core.so", "libqsap_sdk.so", "libOmxCore.so", "libOmxVdec.so",
+    "libOmxVenc.so", "libOmxAacEnc.so", "libOmxAmrEnc.so", "libOmxEvrcEnc.so",
+    "libOmxQcelp13Enc.so", "libstagefrighthw.so", "libmm-qcamera.so",
+    "libmmcamera_interface.so", "libmmjpeg_interface.so", "libloc_api_v02.so",
+    "libloc_core.so", "libloc_ds_api.so", "libloc_eng.so", "libgps.utils.so",
+    "libalsautils.so",
 }
 
 OMIT_JALEBI_LIB_PREFIXES = (
@@ -86,6 +76,12 @@ SKIP_F50Y_BINS = {
     "lmqxdmservice", "lmtcpdumpservice", "install-recovery.sh",
 }
 
+SKIP_F50Y_HALS = {
+    "vendor/lib/hw/keystore.msm8909.so",
+    "vendor/lib/hw/gatekeeper.msm8909.so",
+    "lib/hw/keystore.qcom.so",
+}
+
 KEEP_PRIV_APPS = {
     "BackupRestoreConfirmation", "CMAudioService", "CMSettingsProvider",
     "CalendarProvider", "CallLogBackup", "CarrierConfig", "Contacts",
@@ -93,15 +89,15 @@ KEEP_PRIV_APPS = {
     "Dialer", "DownloadProvider", "ExternalStorageProvider", "FusedLocation",
     "InputDevices", "ManagedProvisioning", "MediaProvider", "MmsService",
     "PackageInstaller", "ProxyHandler", "Settings", "SettingsProvider",
-    "SharedStorageBackup", "Shell", "StatementService", "SystemUI",
+    "SharedStorageBackup", "Shell", "Snap", "StatementService", "SystemUI",
     "TeleService", "Telecom", "TelephonyProvider", "ThemeManagerService",
-    "ThemesProvider", "VpnDialogs", "com.qualcomm.location", "qcrilmsgtunnel",
+    "ThemesProvider", "VpnDialogs", "qcrilmsgtunnel",
 }
 
 KEEP_APPS = {
     "Bluetooth", "BluetoothExt", "BluetoothMidiService", "CMFileManager",
     "CaptivePortalLogin", "CertInstaller", "DeskClock", "Development",
-    "DocumentsUI", "DownloadProviderUi", "ExactCalculator", "HTMLViewer",
+    "DocumentsUI", "DownloadProviderUi", "ExactCalculator", "Gallery2", "HTMLViewer",
     "KeyChain", "PacProcessor", "Profiles", "SoundRecorder", "Terminal",
     "TimeService", "UserDictionaryProvider", "messaging", "shutdownlistener",
     "telresources", "webview",
@@ -184,7 +180,7 @@ def make_android_bootanimation() -> bytes:
     return buf.getvalue()
 
 
-def build_android_boot_img() -> str:
+def build_android_boot_img(diag_safe: bool = False) -> str:
     stock_raw = open(BACKUP_BOOT, "rb").read()
     info = bb.parse_boot_img(stock_raw)
     entries, _ = bb.parse_cpio_newc(gzip.decompress(info["ramdisk_gz"]))
@@ -193,31 +189,18 @@ def build_android_boot_img() -> str:
     j_entries, _ = bb.parse_cpio_newc(gzip.decompress(j_info["ramdisk_gz"]))
     j_map = {e["name"]: e for e in j_entries}
 
-    # Merge file_contexts cleanly
-    fc_lines = []
-    for raw_fc in ([e["data"] for e in entries if e["name"] == "file_contexts"][0], open(DONOR_FILE_CONTEXTS, "rb").read()):
-        for ln in raw_fc.decode("utf-8", "replace").splitlines():
-            fc_lines.append(ln)
-    seen_fc = set()
-    merged_fc = []
-    for ln in fc_lines:
-        s = ln.strip()
-        if s and not s.startswith("#"):
-            key = s.split()[0]
-            if key in seen_fc:
-                continue
-            seen_fc.add(key)
-        merged_fc.append(ln)
-
     def patch_default_android_prop(txt: str) -> str:
         t = bb.patch_default_prop(txt)
         repl = {
-            "persist.sys.usb.config": "mtp,adb",
+            "persist.sys.usb.config": "adb",
+            "service.adb.tcp.port": "5555",
             "dalvik.vm.image-dex2oat-Xms": "32m",
             "dalvik.vm.image-dex2oat-Xmx": "64m",
             "dalvik.vm.dex2oat-Xms": "32m",
             "dalvik.vm.dex2oat-Xmx": "128m",
             "dalvik.vm.dex2oat-threads": "2",
+            "dalvik.vm.dex2oat-filter": "interpret-only",
+            "persist.sys.timezone": "Asia/Kolkata",
             "ro.zygote": "zygote32",
         }
         lines = []
@@ -237,8 +220,122 @@ def build_android_boot_img() -> str:
                 lines.append(f"{k}={v}")
         return "\n".join(lines) + "\n"
 
+    def patch_f50y_init_permissive(raw: bytes) -> bytes:
+        """Keep proven F50Y kernel-matched /init, patching SELinux cmdline default=PERMISSIVE(1) & enforce=0."""
+        if len(raw) != 555620 or raw[:4] != b"\x7fELF":
+            raise ValueError(f"Unexpected F50Y /init binary (size={len(raw)})")
+        exp_set = bytes.fromhex("0020022e08bf01200ef063ff")
+        exp_def = bytes.fromhex("02210c940890")
+        if raw[0x58e6:0x58f2] != exp_set or raw[0x5dae:0x5db4] != exp_def:
+            raise ValueError("Unexpected opcodes in F50Y /init selinux_initialize")
+        out = bytearray(raw)
+        out[0x58ec] = 0x00  # moveq r0, #0 (never security_setenforce(1))
+        out[0x5dae] = 0x01  # movs r1, #1 (SELINUX_PERMISSIVE, !=0 so not disabled)
+        return bytes(out)
+
+    def patch_adbd_noauth(raw: bytes) -> bytes:
+        """Apply root adbd patch and bypass A_CNXN auth challenge (`unauthorized`) unconditionally."""
+        out = bytearray(bb.patch_adbd(raw))
+        # 0x0befa (off 0x03efa): cmp r0, #0 (00 28); bne.w #0xc1de (40 f0 6f 81 -> send_auth_request)
+        if out[0x03efa:0x03f00] != bytes.fromhex("002840f06f81"):
+            raise ValueError(f"Unexpected opcodes at adbd 0x03efa: {out[0x03efa:0x03f00].hex()}")
+        out[0x03efc:0x03f00] = b"\x00\xbf\x00\xbf"  # nop.n; nop.n -> always fall through to send_connect()
+        return bytes(out)
+
     def patch_init_rc(txt: str) -> str:
-        out = txt.replace("import /init.b2g.rc", "import /init.${ro.zygote}.rc\nimport /init.cm.rc")
+        out = txt.replace(
+            "import /init.b2g.rc",
+            "import /init.zygote32.rc\nimport /init.cm.rc",
+        )
+        out = out.replace(
+            "on post-fs\n    start logd",
+            (
+                "on post-fs\n"
+                "    start logd\n"
+                "    mkdir /cache/t1_postfs 0777 root root\n"
+                "    setprop sys.usb.configfs 0\n"
+                "    write /sys/class/android_usb/android0/enable 0\n"
+                "    write /sys/class/android_usb/android0/idVendor 18d1\n"
+                "    write /sys/class/android_usb/android0/idProduct 4EE7\n"
+                "    write /sys/class/android_usb/android0/functions adb\n"
+                "    write /sys/class/android_usb/android0/enable 1\n"
+                "    setprop service.adb.root 1\n"
+                "    start adbd"
+            ),
+            1,
+        )
+        out = out.replace(
+            "    mkdir /mnt/secure/asec 0700 root root\n",
+            "    mkdir /mnt/secure/asec 0700 root root\n    mkdir /mnt/asec 0755 root system\n    mkdir /mnt/obb 0755 root system\n",
+            1,
+        )
+        out = out.replace(
+            (
+                "    chown system system /dev/cpuset/background/tasks\n"
+                "    chmod 0664 /dev/cpuset/foreground/tasks\n"
+                "    chmod 0664 /dev/cpuset/foreground/boost/tasks\n"
+                "    chmod 0664 /dev/cpuset/background/tasks\n"
+                "    chmod 0664 /dev/cpuset/tasks\n"
+            ),
+            (
+                "    chown system system /dev/cpuset/system-background\n"
+                "    chown system system /dev/cpuset/background/tasks\n"
+                "    chown system system /dev/cpuset/system-background/tasks\n"
+                "    chmod 0775 /dev/cpuset/system-background\n"
+                "    chmod 0664 /dev/cpuset/foreground/tasks\n"
+                "    chmod 0664 /dev/cpuset/foreground/boost/tasks\n"
+                "    chmod 0664 /dev/cpuset/background/tasks\n"
+                "    chmod 0664 /dev/cpuset/system-background/tasks\n"
+                "    chmod 0664 /dev/cpuset/tasks\n"
+            ),
+            1,
+        )
+        out = out.replace(
+            "    exec /system/bin/rm -rf /data/local/tmp\n    mkdir /data/local/tmp 0771 root root\n",
+            "    mkdir /data/local/tmp 0771 shell shell\n",
+            1,
+        )
+        out = out.replace(
+            "    mkdir /data/property 0700 root root\n",
+            "    mkdir /data/property 0700 root root\n    rm /data/property/persist.sys.usb.config\n",
+            1,
+        )
+        out = out.replace(
+            "    exec - system system -- /system/bin/tzdatacheck /system/usr/share/zoneinfo /data/misc/zoneinfo",
+            "    # disabled blocking tzdatacheck for faster bringup\n    mkdir /cache/t2_postfsdata_end 0777 root root",
+            1,
+        )
+        out = out.replace(
+            "on boot\n    # basic network init",
+            "on boot\n    mkdir /cache/t3_onboot 0777 root root\n    # basic network init",
+            1,
+        )
+        out = out.replace("--root_seclabel=u:r:su:s0", "--root_seclabel=u:r:init:s0")
+        if "service healthd " not in out:
+            healthd_stanza = (
+                "service healthd /sbin/healthd\n"
+                "    class core\n"
+                "    seclabel u:r:healthd:s0\n"
+                "    group root system\n\n"
+            )
+            if "service console /system/bin/sh" not in out:
+                raise ValueError("Missing service console stanza in init.rc")
+            out = out.replace("service console /system/bin/sh", healthd_stanza + "service console /system/bin/sh", 1)
+        dbg_old = "on property:ro.debuggable=1\n    start console"
+        dbg_new = (
+            "on property:ro.debuggable=1\n"
+            "    start console\n"
+            "    setprop service.adb.root 1\n"
+            "    start adbd"
+        )
+        if dbg_old not in out:
+            raise ValueError("Missing ro.debuggable=1 console stanza in init.rc")
+        out = out.replace(dbg_old, dbg_new, 1)
+        out = out.replace(
+            "service bootanim /system/bin/bootanimation\n    class core\n    user media\n    group graphics audio\n    disabled\n    oneshot",
+            "service bootanim /system/bin/bootanimation\n    class core\n    user graphics\n    group graphics audio\n    disabled\n    oneshot\n    writepid /dev/cpuset/system-background/tasks",
+            1,
+        )
         if "service surfaceflinger " not in out:
             sf_stanza = (
                 "service surfaceflinger /system/bin/surfaceflinger\n"
@@ -248,11 +345,89 @@ def build_android_boot_img() -> str:
                 "    onrestart restart zygote\n\n"
             )
             out = out.replace("service drm /system/bin/drmserver", sf_stanza + "service drm /system/bin/drmserver", 1)
-        return out
+        guard_svc = (
+            "\nservice f50y_adb_guard /system/bin/sh /sbin/f50y_adb_guard.sh\n"
+            "    class core\n"
+            "    user root\n"
+            "    group root\n"
+            "    oneshot\n"
+            "    seclabel u:r:init:s0\n"
+            "\nservice f50y_keyd /system/xbin/f50y_keyd\n"
+            "    class main\n"
+            "    user root\n"
+            "    group root input\n"
+            "    seclabel u:r:init:s0\n"
+        )
+        if diag_safe:
+            out = out.replace("    exec /system/bin/rm -rf /data/local/tmp\n", "    # diag_safe: skip rm -rf\n", 1)
+            out = out.replace("    setprop selinux.reload_policy 1\n", "    # diag_safe: skip reload_policy\n", 1)
+            out = out.replace("    restorecon_recursive /data\n", "    # diag_safe: skip restorecon /data\n", 1)
+            out = out.replace("    class_start core\n", "    start servicemanager\n    start f50y_adb_guard\n    # diag_safe: held class_start core\n", 1)
+            out = out.replace("    class_start main\n", "    # diag_safe: held class_start main\n")
+            out = out.replace("    class_start late_start\n", "    # diag_safe: held class_start late_start\n")
+        return out + guard_svc
 
-    # Strip bfqio cgroup mount from init.cm.rc if kernel lacks bfqio, keep init.superuser & sysinit & adb.tcp.port
-    cm_rc = j_map["init.cm.rc"]["data"].decode("utf-8", "replace")
+    # Strip bfqio cgroup mount from init.cm.rc (F50Y 3.10.49 kernel omits CONFIG_BLK_CGROUP/BFQIO)
+    cm_lines = []
+    for ln in j_map["init.cm.rc"]["data"].decode("utf-8", "replace").splitlines():
+        if "bfqio" in ln or "rt-display" in ln or "# Set up the BFQIO" in ln or "# Soft realtime class" in ln:
+            continue
+        cm_lines.append(ln)
+    cm_rc = "\n".join(cm_lines) + "\n"
+    cm_rc = cm_rc.replace(
+        "service sysinit /system/bin/sysinit\n    user root\n    oneshot\n    disabled",
+        "service sysinit /system/bin/sysinit\n    user root\n    oneshot\n    disabled\n    seclabel u:r:init:s0",
+        1,
+    )
     su_rc = j_map["init.superuser.rc"]["data"].decode("utf-8", "replace").replace("seclabel u:r:sudaemon:s0", "seclabel u:r:init:s0")
+
+    if diag_safe:
+        cm_rc = cm_rc.replace("    start sysinit\n", "    # diag_safe: held sysinit\n", 1)
+
+    adb_guard_sh = (
+        "#!/system/bin/sh\n"
+        "touch /cache/t4_guard 2>/dev/null || true\n"
+        "echo 0 > /sys/fs/selinux/enforce 2>/dev/null || true\n"
+        "if [ -f /adb_keys ]; then\n"
+        "  mkdir -p /data/misc/adb 2>/dev/null || true\n"
+        "  cp /adb_keys /data/misc/adb/adb_keys 2>/dev/null || true\n"
+        "  chmod 0644 /data/misc/adb/adb_keys 2>/dev/null || true\n"
+        "fi\n"
+        "if [ ! -f /data/.f50y_usb_adb_ok ]; then\n"
+        "  rm -f /data/property/persist.sys.usb.config 2>/dev/null || true\n"
+        "  setprop persist.sys.usb.config adb\n"
+        "  setprop sys.usb.config adb\n"
+        "  touch /data/.f50y_usb_adb_ok 2>/dev/null || true\n"
+        "fi\n"
+        "setprop service.adb.root 1\n"
+        "start adbd\n"
+        "(\n"
+        "  {\n"
+        "    echo '=== F50Y BOOT GUARD START ==='\n"
+        "    ls -la /cache/t* /dev/pts /dev/ptmx /dev/graphics 2>&1\n"
+        "    cat /proc/mounts 2>&1\n"
+        "    cat /sys/fs/pstore/console-ramoops 2>&1 | tail -n 80\n"
+        "  } > /cache/v7_stage.log 2>&1\n"
+        "  sleep 6\n"
+        "  for delay in 0 35 55; do\n"
+        "    [ \"$delay\" -gt 0 ] && sleep \"$delay\"\n"
+        "    {\n"
+        "      echo \"=== F50Y BOOT DIAG (+${delay}s) ===\"\n"
+        "      getenforce 2>&1\n"
+        "      getprop sys.usb.config 2>&1\n"
+        "      getprop sys.boot_completed 2>&1\n"
+        "      getprop init.svc.healthd 2>&1\n"
+        "      getprop init.svc.surfaceflinger 2>&1\n"
+        "      getprop init.svc.bootanim 2>&1\n"
+        "      getprop init.svc.zygote 2>&1\n"
+        "      ps 2>&1\n"
+        "      dmesg | tail -n 80\n"
+        "      logcat -d -v time | tail -n 150 2>&1\n"
+        "    } > /cache/f50y_boot.log 2>&1\n"
+        "    [ \"$(getprop sys.boot_completed)\" = \"1\" ] && break\n"
+        "  done\n"
+        ") </dev/null >/dev/null 2>&1 &\n"
+    )
 
     max_ino = max(e["ino"] for e in entries) + 1
     new_entries = []
@@ -262,27 +437,78 @@ def build_android_boot_img() -> str:
         if nm == "init.b2g.rc":
             continue
         ne = dict(e)
-        if nm == "default.prop":
+        if nm == "init":
+            ne["data"] = patch_f50y_init_permissive(ne["data"])
+        elif nm == "init.environ.rc":
+            env_txt = j_map[nm]["data"].decode("utf-8", "replace")
+            env_lines = [ln for ln in env_txt.splitlines() if "LD_PRELOAD" not in ln]
+            ne["data"] = ("\n".join(env_lines) + "\n").encode("utf-8")
+        elif nm == "init.zygote32.rc":
+            zy_txt = ne["data"].decode("utf-8", "replace")
+            if "libsigchain.so" not in zy_txt:
+                zy_txt = zy_txt.rstrip() + "\n    setenv LD_PRELOAD libsigchain.so\n"
+            ne["data"] = zy_txt.encode("utf-8")
+        elif nm == "init.qcom.rc":
+            qt = ne["data"].decode("utf-8", "replace")
+            qt = qt.replace(
+                "service dpmd /system/bin/dpmd\n    class late_start\n",
+                "service dpmd /system/bin/dpmd\n    class late_start\n    disabled\n",
+                1,
+            )
+            if diag_safe:
+                qt = qt.replace("    write /sys/kernel/boot_adsp/boot 1\n", "    # diag_safe: held boot_adsp\n", 1)
+                qt = qt.replace("    exec u:r:qti_init_shell:s0 -- /init.qcom.early_boot.sh\n", "    # diag_safe: held early_boot.sh\n", 1)
+            ne["data"] = qt.encode("utf-8")
+        elif nm == "init.target.rc":
+            tt = ne["data"].decode("utf-8", "replace")
+            tt = tt.replace(
+                "on property:init.svc.surfaceflinger=running\n    start ppd\n",
+                "on property:init.svc.surfaceflinger=running\n    # ppd disabled (KaiOS/CM13 ABI mismatch)\n",
+                1,
+            )
+            ne["data"] = tt.encode("utf-8")
+        elif nm == "init.emmc.true.rc":
+            et = ne["data"].decode("utf-8", "replace")
+            et = et.replace("dmask=227,fmask=337", "dmask=022,fmask=133")
+            if diag_safe:
+                et = et.replace("    start rmt_storage\n", "    # diag_safe: held rmt_storage\n", 1)
+            ne["data"] = et.encode("utf-8")
+        elif nm == "default.prop":
             ne["data"] = patch_default_android_prop(ne["data"].decode("utf-8", "replace")).encode("utf-8")
         elif nm == "fstab.qcom":
             ne["data"] = bb.patch_fstab_qcom(ne["data"].decode("utf-8", "replace")).encode("utf-8")
         elif nm == "sbin/adbd":
-            ne["data"] = bb.patch_adbd(ne["data"])
+            ne["data"] = patch_adbd_noauth(ne["data"])
+        elif nm == "sbin/healthd" and "sbin/healthd" in j_map:
+            ne["data"] = j_map["sbin/healthd"]["data"]
+        elif nm == "init.qcom.usb.sh":
+            ne["data"] = bb.patch_usb_sh(ne["data"].decode("utf-8", "replace")).encode("utf-8")
         elif nm == "init.rc":
             ne["data"] = patch_init_rc(ne["data"].decode("utf-8", "replace")).encode("utf-8")
-        elif nm == "init.environ.rc":
-            ne["data"] = j_map["init.environ.rc"]["data"]
-        elif nm == "file_contexts":
-            ne["data"] = ("\n".join(merged_fc) + "\n").encode("utf-8")
         new_entries.append(ne)
         present.add(nm)
 
-    for nm, data_str in [("init.cm.rc", cm_rc), ("init.superuser.rc", su_rc)]:
+    extra_files = [
+        ("init.cm.rc", cm_rc.encode("utf-8"), 0o100750),
+        ("init.superuser.rc", su_rc.encode("utf-8"), 0o100750),
+        ("sbin/f50y_adb_guard.sh", adb_guard_sh.encode("utf-8"), 0o100750),
+    ]
+    if "res/images/charger/cm_battery_scale.png" in j_map:
+        extra_files.append((
+            "res/images/charger/cm_battery_scale.png",
+            j_map["res/images/charger/cm_battery_scale.png"]["data"],
+            0o100644,
+        ))
+    adb_pub_path = os.path.expanduser(r"~\.android\adbkey.pub")
+    if os.path.exists(adb_pub_path):
+        extra_files.append(("adb_keys", open(adb_pub_path, "rb").read(), 0o100644))
+
+    for nm, data_bytes, mode in extra_files:
         if nm not in present:
             new_entries.append({
-                "ino": max_ino, "mode": 0o100750, "uid": 0, "gid": 0,
+                "ino": max_ino, "mode": mode, "uid": 0, "gid": 0,
                 "nlink": 1, "mtime": 0, "dmaj": 0, "dmin": 0, "rmaj": 0, "rmin": 0,
-                "name": nm, "data": data_str.encode("utf-8"), "check": 0,
+                "name": nm, "data": data_bytes, "check": 0,
             })
             max_ino += 1
 
@@ -313,10 +539,13 @@ def build_build_prop(f50y_prop: str) -> bytes:
         "dalvik.vm.heapminfree": "512k",
         "dalvik.vm.heapmaxfree": "2m",
         "dalvik.vm.dex2oat-Xmx": "128m",
+        "dalvik.vm.dex2oat-filter": "interpret-only",
         "ro.sys.fw.dex2oat_thread_count": "2",
         "persist.sys.dalvik.vm.lib.2": "libart.so",
-        "persist.sys.usb.config": "mtp,adb",
-        "ro.sys.usb.default.config": "mtp,adb",
+        "persist.sys.timezone": "Asia/Kolkata",
+        "qcom.bluetooth.soc": "smd",
+        "persist.sys.usb.config": "adb",
+        "ro.sys.usb.default.config": "adb",
         "persist.sys.root_access": "3",
         "ro.adb.secure": "0",
         "ro.secure": "0",
@@ -365,7 +594,7 @@ key 9       8
 key 10      9
 key 11      0
 
-key 139     HOME
+key 139     MENU
 key 158     BACK
 
 key 103     DPAD_UP
@@ -379,6 +608,40 @@ key 116     POWER       WAKE
 
 key 522     STAR
 key 523     POUND
+""",
+    "f50y-keypad.kl": """# F50Y Unified Keymap for /system/xbin/f50y_keyd
+key 2       1
+key 3       2
+key 4       3
+key 5       4
+key 6       5
+key 7       6
+key 8       7
+key 9       8
+key 10      9
+key 11      0
+key 14      DEL
+key 102     HOME
+key 103     DPAD_UP
+key 105     DPAD_LEFT
+key 106     DPAD_RIGHT
+key 107     ENDCALL
+key 108     DPAD_DOWN
+key 114     VOLUME_DOWN
+key 115     VOLUME_UP
+key 116     POWER       WAKE
+key 139     MENU
+key 143     WAKEUP
+key 158     BACK
+key 227     STAR
+key 228     POUND
+key 231     CALL
+key 352     DPAD_CENTER
+key 522     STAR
+key 523     POUND
+key 528     FOCUS
+key 580     APP_SWITCH
+key 766     CAMERA
 """,
     "qpnp_pon.kl": """# F50Y Power & Down key
 key 108   DPAD_DOWN
@@ -396,6 +659,36 @@ key 103   DPAD_UP
 }
 
 FIRST_BOOT_SH = """#!/system/bin/sh
+# Load pronto/wlan.ko on every boot after wcnss FW initialization (~23s) finishes.
+# Also ensure f50y_keyd, IST timezone, and TCP ADB :5555 are active cleanly.
+(
+  [ -x /system/xbin/f50y_keyd ] && ! pidof f50y_keyd >/dev/null 2>&1 && /system/xbin/f50y_keyd >/dev/null 2>&1 &
+  setprop dalvik.vm.dex2oat-filter interpret-only 2>/dev/null || true
+  setprop persist.sys.timezone Asia/Kolkata 2>/dev/null || true
+  setprop service.adb.tcp.port 5555 2>/dev/null || true
+  j=0
+  while [ "$j" -lt 30 ]; do
+    [ -d /sys/class/net/wlan0 ] && break
+    insmod /system/lib/modules/wlan.ko 2>/dev/null && break
+    j=$((j + 1))
+    sleep 2
+  done
+  setprop wlan.driver.status ok
+  k=0
+  while [ "$k" -lt 30 ]; do
+    [ "$(getprop sys.boot_completed)" = "1" ] && break
+    k=$((k + 1))
+    sleep 2
+  done
+  service call alarm 3 s16 Asia/Kolkata >/dev/null 2>&1 || true
+  am broadcast -a android.intent.action.TIMEZONE_CHANGED --es time-zone Asia/Kolkata >/dev/null 2>&1 || true
+  if [ "$(settings get global wifi_on 2>/dev/null)" = "1" ] && ! pidof wpa_supplicant >/dev/null 2>&1; then
+    svc wifi disable >/dev/null 2>&1 || true
+    sleep 1
+    svc wifi enable >/dev/null 2>&1 || true
+  fi
+) &
+
 if [ ! -f /data/.f50y_android_init ]; then
   (
     i=0
@@ -405,11 +698,23 @@ if [ ! -f /data/.f50y_android_init ]; then
         settings put secure user_setup_complete 1
         settings put global adb_enabled 1
         settings put global stay_on_while_plugged_in 3
+        settings put global wifi_sleep_policy 2
+        settings put global auto_time 1
+        settings put global auto_time_zone 1
         settings put system screen_off_timeout 120000
+        settings put system end_button_behavior 0
+        settings put global bluetooth_on 0
+        settings put global ble_scan_always_enabled 0
+        pm disable com.android.bluetooth 2>/dev/null || true
         settings put secure lockscreen.disabled 1
         if [ -f /data/system/locksettings.db ] && [ -x /system/xbin/sqlite3 ]; then
           /system/xbin/sqlite3 /data/system/locksettings.db "INSERT OR REPLACE INTO locksettings(name,user,value) VALUES('lockscreen.disabled',0,'1');" 2>/dev/null || true
         fi
+        for p in CAMERA RECORD_AUDIO WRITE_EXTERNAL_STORAGE READ_EXTERNAL_STORAGE ACCESS_FINE_LOCATION; do
+          pm grant org.cyanogenmod.snap android.permission.$p 2>/dev/null || true
+        done
+        pm grant com.f50y.launcher android.permission.CALL_PHONE 2>/dev/null || true
+        pm grant com.f50y.launcher android.permission.READ_CONTACTS 2>/dev/null || true
         ime enable com.f50y.ime/.F50YKeyIME
         ime set com.f50y.ime/.F50YKeyIME
         touch /data/.f50y_android_init
@@ -487,10 +792,14 @@ def build_system_tar(launcher_apk: str, ime_apk: str) -> str:
                 put_file(rel, img.read_inode_data(node), m, uid, gid, mt)
 
     # 1. F50Y Base Hardware BSP (/vendor, /lib, /etc, /fonts, /tts, /rfs, /usr, non-b2g /bin)
+    # Skip F50Y QSEE keymaster/gatekeeper HALs (qseecomd fails loading TZ app -> keystore.default.so fallback)
+    def f50y_hal_filter(rel: str, _p: str, _node: dict) -> bool:
+        return rel not in SKIP_F50Y_HALS
+
     f50y_top = {e["name"] for e in f50y.ls("/")}
     for d in ("vendor", "fonts", "tts", "rfs", "usr", "xbin", "etc", "lib"):
         if d in f50y_top:
-            copy_tree(f50y, "/" + d)
+            copy_tree(f50y, "/" + d, filter_fn=f50y_hal_filter)
 
     def f50y_bin_filter(rel, p, node):
         nm = posixpath.basename(rel)
@@ -538,25 +847,55 @@ def build_system_tar(launcher_apk: str, ime_apk: str) -> str:
 
     copy_tree(jal, "/xbin")
 
-    # Overlay core CM13 libs + missing libs (omitting jalebi-specific camera sensor blobs)
-    f50y_lib_names = {e["name"] for e in f50y.ls("/lib")}
+    # Overlay all CM13 AOSP/Bionic libs + missing libs while preserving F50Y_HAL_LIBS & skipping jalebi camera sensor blobs
     for e in jal.ls("/lib"):
         nm = e["name"]
         if any(nm.startswith(pref) for pref in OMIT_JALEBI_LIB_PREFIXES):
             continue
-        if nm in JAL_CORE_LIBS or nm not in f50y_lib_names:
-            p = "/lib/" + nm
-            node = jal.resolve(p, follow_symlinks=False)
-            if stat.S_ISDIR(node["mode"]):
-                continue
-            elif stat.S_ISLNK(node["mode"]):
-                put_link("lib/" + nm, jal.read_inode_data(node).decode("utf-8", "replace"))
-            elif stat.S_ISREG(node["mode"]):
-                put_file("lib/" + nm, jal.read_inode_data(node), node["mode"] & 0o7777)
+        if nm in F50Y_HAL_LIBS:
+            continue
+        p = "/lib/" + nm
+        node = jal.resolve(p, follow_symlinks=False)
+        if stat.S_ISDIR(node["mode"]):
+            continue
+        elif stat.S_ISLNK(node["mode"]):
+            put_link("lib/" + nm, jal.read_inode_data(node).decode("utf-8", "replace"))
+        elif stat.S_ISREG(node["mode"]):
+            put_file("lib/" + nm, jal.read_inode_data(node), node["mode"] & 0o7777)
 
-    # Required LD_PRELOAD helper in /vendor/lib
-    nw_node = jal.resolve("/vendor/lib/libNimsWrap.so", False)
-    put_file("vendor/lib/libNimsWrap.so", jal.read_inode_data(nw_node), 0o644)
+    # Patch F50Y hwcomposer.msm8909.so so hwc_getDisplayAttributes cleanly handles attr 0 (NO_ATTRIBUTE) & attr 6
+    hwc_rel = "lib/hw/hwcomposer.msm8909.so"
+    if hwc_rel in staged:
+        hwc_buf = bytearray(staged[hwc_rel][5])
+        if hwc_buf[0x0cc6a:0x0cc7c] != bytes.fromhex("bcf1060f53d8dfe80cf0040a1e353b524b00"):
+            raise ValueError("Unexpected opcodes in F50Y hwcomposer.msm8909.so hwc_getDisplayAttributes")
+        hwc_buf[0x0cc6e] = 0x5f  # bhi #0xcd30 (return 0 on HWC_DISPLAY_NO_ATTRIBUTE)
+        hwc_buf[0x0cc79] = 0x5c  # tbb[5] (attr=6) -> #0xcd30 (return 0)
+        m, u, g, mt, k, _ = staged[hwc_rel]
+        staged[hwc_rel] = (m, u, g, mt, k, bytes(hwc_buf))
+
+    # Patch CM13 libsurfaceflinger.so to output native RGB_565 (format=4, 240x320 stride 256) matching gc9305 MDP_RGB_565
+    sf_rel = "lib/libsurfaceflinger.so"
+    if sf_rel in staged:
+        sf_buf = bytearray(staged[sf_rel][5])
+        if (
+            len(sf_buf) != 247484
+            or sf_buf[0x22b18:0x22b1c] != bytes.fromhex("03290cd8")
+            or sf_buf[0x22b36:0x22b38] != bytes.fromhex("0120")
+            or sf_buf[0x2333e:0x23340] != bytes.fromhex("0120")
+            or sf_buf[0x27e40:0x27e42] != bytes.fromhex("0824")
+            or sf_buf[0x27ede:0x27ee2] != bytes.fromhex("43f2380a")
+        ):
+            raise ValueError("Unexpected opcodes/size in CM13 libsurfaceflinger.so")
+        sf_buf[0x22b18:0x22b1c] = bytes.fromhex("00290cd0")  # cmp r1, #0; beq #0x28b36 for disp==0
+        sf_buf[0x22b36:0x22b38] = bytes.fromhex("0420")      # HWComposer::getFormat(0) -> HAL_PIXEL_FORMAT_RGB_565 (4)
+        sf_buf[0x2333e:0x23340] = bytes.fromhex("0420")      # HWComposer::getVisualID -> 4
+        sf_buf[0x27e40:0x27e42] = bytes.fromhex("0524")      # chooseEglConfig min RGB = 5 bits
+        sf_buf[0x27ede:0x27ee2] = bytes.fromhex("03e000bf")  # chooseEglConfig matches EGL_NATIVE_VISUAL_ID == format
+        m, u, g, mt, k, _ = staged[sf_rel]
+        staged[sf_rel] = (m, u, g, mt, k, bytes(sf_buf))
+
+    # Omit libNimsWrap.so (causes recursive connect()/__android_log_buf_write deadlock in non-MSM8916 init)
 
     # Merge any missing font/soundfx files from Jalebi
     f_fonts = {e["name"] for e in f50y.ls("/fonts")}
@@ -588,6 +927,12 @@ def build_system_tar(launcher_apk: str, ime_apk: str) -> str:
     put_file("etc/init.d/99f50y_android", FIRST_BOOT_SH.encode("utf-8"), 0o755)
     if os.path.isfile(VINPUT_BIN):
         put_file("xbin/f50y_vinput", open(VINPUT_BIN, "rb").read(), 0o755)
+    if os.path.isfile(KEYD_BIN):
+        put_file("xbin/f50y_keyd", open(KEYD_BIN, "rb").read(), 0o755)
+    for app_name in ("AuroraStore", "Lightning"):
+        apk_p = os.path.join(APPS_DIR, f"{app_name}.apk")
+        if os.path.isfile(apk_p):
+            put_file(f"app/{app_name}/{app_name}.apk", open(apk_p, "rb").read(), 0o644)
 
     put_dir("lost+found", 0o700)
 
@@ -709,18 +1054,43 @@ def pack_ext4_on_phone(tar_path: str) -> str:
     return OUT_SYS
 
 
+def fetch_extra_apks() -> None:
+    """Download open-source Aurora Store & Lightning Browser F-Droid APKs into apps/."""
+    import urllib.request
+    os.makedirs(APPS_DIR, exist_ok=True)
+    items = (
+        ("AuroraStore.apk", "https://f-droid.org/repo/com.aurora.store_76.apk"),
+        ("Lightning.apk", "https://f-droid.org/repo/acr.browser.lightning_101.apk"),
+    )
+    for fn, url in items:
+        dst = os.path.join(APPS_DIR, fn)
+        if os.path.isfile(dst) and os.path.getsize(dst) > 100000:
+            print(f"[APK CACHED] {dst} ({os.path.getsize(dst):,} B)")
+            continue
+        print(f"Downloading {fn} from {url}...", flush=True)
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=45) as r, open(dst, "wb") as f:
+            f.write(r.read())
+        print(f"[APK SAVED] {dst} ({os.path.getsize(dst):,} B)")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Build & flash Android 6.0.1 (CM-13.0) port for LYF F50Y")
+    ap.add_argument("--fetch-apps", action="store_true", help="Download open-source Aurora Store & Lightning Browser APKs to apps/")
     ap.add_argument("--build-only", action="store_true", help="Build APKs, boot_android.img, and android_system.tar locally")
     ap.add_argument("--reuse-tar", action="store_true", help="Reuse existing custom/android_system.tar")
     ap.add_argument("--pack-on-phone", action="store_true", help="Package tar into verified ext4 system_android.img on F50Y")
     ap.add_argument("--flash", action="store_true", help="Reboot to EDL 9008 and flash boot_android.img + system_android.img")
     ap.add_argument("--flash-only", action="store_true", help="Skip rebuild/repack and flash existing boot_android.img + system_android.img")
     ap.add_argument("--flash-boot", action="store_true", help="Rebuild boot_android.img and flash ONLY boot over EDL 9008")
+    ap.add_argument("--diag-boot", action="store_true", help="Build safe-staged diagnostic boot_android.img (use with --build-only or --flash-boot)")
     args = ap.parse_args()
 
+    if args.fetch_apps:
+        fetch_extra_apks()
+
     if args.flash_boot:
-        build_android_boot_img()
+        build_android_boot_img(diag_safe=args.diag_boot)
         targets = (("boot", OUT_BOOT),)
         args.flash = True
     elif args.flash_only:
@@ -735,7 +1105,7 @@ def main() -> None:
             print(f"[REUSE] Using {OUT_BOOT} and {OUT_TAR}")
         else:
             l_apk, i_apk = apps_builder.build_all()
-            build_android_boot_img()
+            build_android_boot_img(diag_safe=args.diag_boot)
             tar_path = build_system_tar(l_apk, i_apk)
     if args.build_only and not args.pack_on_phone and not args.flash:
         return

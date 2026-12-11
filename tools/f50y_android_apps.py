@@ -46,9 +46,11 @@ def ensure_keystore() -> str:
 LAUNCHER_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.f50y.launcher"
-    android:versionCode="1"
-    android:versionName="1.0">
+    android:versionCode="2"
+    android:versionName="2.0">
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="23" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
     <application
         android:label="F50Y Home"
         android:allowBackup="false">
@@ -65,6 +67,16 @@ LAUNCHER_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.MONKEY" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".DialpadActivity"
+            android:label="Dialpad"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
     </application>
@@ -198,7 +210,7 @@ public class LauncherActivity extends Activity {
         foot.setTextSize(9.5f);
         foot.setGravity(Gravity.CENTER);
         foot.setPadding(2, 2, 2, 2);
-        foot.setText("OK:Open  1-9:Quick  0:Settings  *:WiFi");
+        foot.setText("OK:Open CALL:Dial 0:Set #Hold:Mouse");
         root.addView(foot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         setContentView(root);
@@ -287,6 +299,10 @@ public class LauncherActivity extends Activity {
             launchAt(keyCode - KeyEvent.KEYCODE_1);
             return true;
         }
+        if (keyCode == KeyEvent.KEYCODE_CALL) {
+            try { startActivity(new Intent(this, DialpadActivity.class)); } catch (Exception ignored) {}
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_0) {
             try { startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception ignored) {}
             return true;
@@ -356,6 +372,233 @@ public class LauncherActivity extends Activity {
             }
             cell.setBackground(bg);
             return cell;
+        }
+    }
+}
+"""
+
+DIALPAD_JAVA = r"""package com.f50y.launcher;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.ContactsContract;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.BaseAdapter;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
+
+public class DialpadActivity extends Activity {
+    static class ContactRow {
+        String name;
+        String number;
+    }
+
+    private final StringBuilder numBuf = new StringBuilder();
+    private final List<ContactRow> matches = new ArrayList<>();
+    private TextView numView;
+    private ListView listView;
+    private MatchAdapter adapter;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xFF0B1220);
+
+        TextView hdr = new TextView(this);
+        hdr.setBackgroundColor(0xFF132238);
+        hdr.setTextColor(0xFF38BDF8);
+        hdr.setTextSize(11.5f);
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setPadding(8, 4, 8, 4);
+        hdr.setText("F50Y Dialpad (0-9, *, #)");
+        root.addView(hdr, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        numView = new TextView(this);
+        numView.setBackgroundColor(0xFF111827);
+        numView.setTextColor(0xFF34D399);
+        numView.setTextSize(22f);
+        numView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        numView.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        numView.setPadding(8, 10, 8, 10);
+        numView.setSingleLine(true);
+        numView.setHint("Type number...");
+        numView.setHintTextColor(0xFF475569);
+        root.addView(numView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        listView = new ListView(this);
+        listView.setFocusable(true);
+        listView.setDividerHeight(1);
+        adapter = new MatchAdapter();
+        listView.setAdapter(adapter);
+        listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View v, int pos, long id) {
+                if (pos >= 0 && pos < matches.size()) {
+                    placeCall(matches.get(pos).number);
+                }
+            }
+        });
+        root.addView(listView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        TextView foot = new TextView(this);
+        foot.setBackgroundColor(0xFF0F172A);
+        foot.setTextColor(0xFF94A3B8);
+        foot.setTextSize(9.5f);
+        foot.setGravity(Gravity.CENTER);
+        foot.setPadding(2, 3, 2, 3);
+        foot.setText("CALL/OK:Dial  SoftR:Del  SoftL:Save");
+        root.addView(foot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        setContentView(root);
+        refreshMatches();
+    }
+
+    private void refreshMatches() {
+        String q = numBuf.toString();
+        numView.setText(q);
+        matches.clear();
+        try {
+            Cursor c = getContentResolver().query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                new String[] {
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                },
+                null, null,
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
+            );
+            if (c != null) {
+                try {
+                    String ql = q.toLowerCase();
+                    while (c.moveToNext() && matches.size() < 25) {
+                        String nm = c.getString(0);
+                        String ph = c.getString(1);
+                        if (ph == null) continue;
+                        String clean = ph.replaceAll("[^0-9+*#]", "");
+                        if (q.isEmpty() || clean.contains(q) || (nm != null && nm.toLowerCase().contains(ql))) {
+                            ContactRow r = new ContactRow();
+                            r.name = nm != null ? nm : ph;
+                            r.number = ph;
+                            matches.add(r);
+                        }
+                    }
+                } finally {
+                    c.close();
+                }
+            }
+        } catch (Exception ignored) {}
+        adapter.notifyDataSetChanged();
+    }
+
+    private void placeCall(String target) {
+        if (target == null || target.trim().isEmpty()) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("content://call_log/calls")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception ignored) {}
+            return;
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(target.trim())));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                Intent i = new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(target.trim())));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void appendChar(char ch) {
+        if (numBuf.length() < 24) {
+            numBuf.append(ch);
+            refreshMatches();
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            int keyCode = event.getKeyCode();
+            if (keyCode >= KeyEvent.KEYCODE_0 && keyCode <= KeyEvent.KEYCODE_9) {
+                appendChar((char) ('0' + (keyCode - KeyEvent.KEYCODE_0)));
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_STAR) {
+                appendChar('*');
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_POUND) {
+                appendChar('#');
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DEL) {
+                if (numBuf.length() > 0) {
+                    numBuf.deleteCharAt(numBuf.length() - 1);
+                    refreshMatches();
+                }
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_BACK) {
+                if (numBuf.length() > 0) {
+                    numBuf.deleteCharAt(numBuf.length() - 1);
+                    refreshMatches();
+                    return true;
+                }
+                finish();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_CALL || keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+                int pos = listView.getSelectedItemPosition();
+                if (listView.hasFocus() && pos >= 0 && pos < matches.size()) {
+                    placeCall(matches.get(pos).number);
+                } else {
+                    placeCall(numBuf.toString());
+                }
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_MENU) {
+                Intent ins = new Intent(ContactsContract.Intents.Insert.ACTION);
+                ins.setType(ContactsContract.RawContacts.CONTENT_TYPE);
+                if (numBuf.length() > 0) {
+                    ins.putExtra(ContactsContract.Intents.Insert.PHONE, numBuf.toString());
+                }
+                try { startActivity(ins); } catch (Exception ignored) {}
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    class MatchAdapter extends BaseAdapter {
+        @Override public int getCount() { return matches.size(); }
+        @Override public Object getItem(int p) { return matches.get(p); }
+        @Override public long getItemId(int p) { return p; }
+        @Override
+        public View getView(int p, View cv, ViewGroup parent) {
+            TextView tv = (cv instanceof TextView) ? (TextView) cv : new TextView(DialpadActivity.this);
+            tv.setTextColor(Color.WHITE);
+            tv.setTextSize(12f);
+            tv.setPadding(8, 6, 8, 6);
+            ContactRow r = matches.get(p);
+            tv.setText(r.name + " (" + r.number + ")");
+            return tv;
         }
     }
 }
@@ -665,7 +908,7 @@ def build_all() -> tuple[str, str]:
         "F50YLauncher",
         os.path.join("com", "f50y", "launcher"),
         LAUNCHER_MANIFEST,
-        {"LauncherActivity.java": LAUNCHER_JAVA},
+        {"LauncherActivity.java": LAUNCHER_JAVA, "DialpadActivity.java": DIALPAD_JAVA},
     )
     i_apk = compile_apk(
         "F50YKeyIME",

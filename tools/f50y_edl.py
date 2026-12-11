@@ -263,7 +263,7 @@ class FirehoseClient:
         self.ser.timeout = 8.0
         while len(out) < total_bytes:
             need = total_bytes - len(out)
-            chunk = self.ser.read(min(need, 131072))
+            chunk = self.ser.read(min(need, 4096))
             if not chunk:
                 raise TimeoutError(f"Firehose raw read timed out at {len(out)}/{total_bytes} bytes")
             out.extend(chunk)
@@ -408,7 +408,7 @@ class FirehoseClient:
                     print(f"    [{label}] {done_bytes // (1024 * 1024)}/{total_bytes // (1024 * 1024)} MB ({pct}%) {rate:.2f} MB/s", flush=True)
         return hashlib.sha256(data).hexdigest()
 
-    def verify_sectors_sha256(self, start_sector: int, num_sectors: int, expected_sha256: str, chunk_sectors: int = 2048) -> None:
+    def verify_sectors_sha256(self, start_sector: int, num_sectors: int, expected_sha256: str, chunk_sectors: int = 128) -> None:
         import hashlib
         h = hashlib.sha256()
         done_sectors = 0

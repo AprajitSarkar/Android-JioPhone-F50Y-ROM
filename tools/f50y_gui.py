@@ -102,7 +102,7 @@ def scan_f50y_usb() -> tuple[str, str, str, str | None]:
                 found_900e = (name, iid)
             elif "VID_18D1&PID_D00D" in iid:
                 found_fb = (name, iid)
-            elif "VID_18D1&PID_D001" in iid:
+            elif "VID_18D1&PID_D001" in iid or ("VID_18D1&PID_4EE7" in iid and "1D75A6AF" in iid) or ("VID_05C6&PID_9039&MI_01" in iid):
                 found_adb = (name, iid)
             elif "VID_0000&PID_0002" in iid or (has_prob and "USB\\" in iid):
                 found_bad = (name or "Unknown USB Device", iid, prob.value)
@@ -121,7 +121,9 @@ def scan_f50y_usb() -> tuple[str, str, str, str | None]:
     if found_fb:
         return ("FB", "FASTBOOT MODE CONNECTED", f"{found_fb[0]} ({found_fb[1]})", None)
     if found_adb:
-        return ("ADB", "RECOVERY ADB CONNECTED", f"{found_adb[0]} ({found_adb[1]})", None)
+        if "PID_D001" in found_adb[1]:
+            return ("ADB", "RECOVERY ADB CONNECTED", f"{found_adb[0]} ({found_adb[1]})", None)
+        return ("ADB", "ANDROID ADB CONNECTED", f"{found_adb[0]} ({found_adb[1]})", None)
     if found_bad:
         return ("BAD", "LOOSE CABLE / DESCRIPTOR FAILED", f"{found_bad[0]} (Code {found_bad[2]})\nAdjust/reseat micro-USB cable & pull battery 5s", None)
     if other_usb:
