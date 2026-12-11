@@ -116,8 +116,7 @@ HTML = r"""<!doctype html>
     <label><input type="checkbox" id="auto" checked onchange="setCfg()"> Auto-Dump CORE on 9008 connect</label>
     <label><input type="checkbox" id="sys" onchange="setCfg()"> Include 800MB system.img</label>
     <button onclick="dumpNow()">Dump Now</button>
-    <button style="background:#7c3aed" onclick="toggleCast()" id="castBtn">▶ Cast Screen</button>
-    <a href="/cast" target="_blank" style="color:#58a6ff;font-size:13px;font-weight:700;">Open Full Remote ↗</a>
+    <a href="/" style="text-decoration:none;"><button type="button" style="background:#7c3aed">📱 Live Cast (/)</button></a>
   </div>
   <div id="castBox" style="display:none;background:#161b22;border:1px solid #30363d;border-radius:10px;padding:12px;margin-bottom:14px;gap:14px;align-items:flex-start;flex-wrap:wrap;">
     <div>
@@ -208,15 +207,21 @@ class Handler(BaseHTTPRequestHandler):
         return
 
     def do_GET(self):
-        if handle_cast_get(self, CAST):
-            return
-        if self.path == "/" or self.path.startswith("/index"):
+        path = self.path.split("?", 1)[0]
+        if path in ("/edl", "/monitor"):
             body = HTML.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+        if handle_cast_get(self, CAST):
+            return
+        if path.startswith("/index"):
+            self.path = "/"
+            if handle_cast_get(self, CAST):
+                return
         elif self.path == "/status":
             state, title, sub, com = scan_f50y_usb()
             files = []

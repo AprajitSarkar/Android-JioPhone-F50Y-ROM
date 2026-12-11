@@ -890,7 +890,12 @@ def build_droidos_overlay() -> dict:
     launcher_zip = build_droidos_launcher_zip()
 
     # Reuse verified builders from f50y_rom_builder
-    dev_pref = rb.build_dev_pref().replace("2.5-F50Y-PRO", "F50Y-DroidOS-1.0").encode("utf-8")
+    dev_pref_txt = rb.build_dev_pref().replace("2.5-F50Y-PRO", "F50Y-DroidOS-1.0")
+    dev_pref_txt += (
+        '\npref("captivedetect.canonicalURL", "http://detectportal.firefox.com/success.txt");\n'
+        'pref("captivedetect.canonicalContent", "success");\n'
+    )
+    dev_pref = dev_pref_txt.encode("utf-8")
     settings_json_bytes = rb.build_settings_json(png_bytes)
     sj = json.loads(settings_json_bytes.decode("utf-8"))
     sj["deviceinfo.os"] = "F50Y DroidOS 1.0"
@@ -1002,6 +1007,13 @@ def build_droidos_overlay() -> dict:
     with zipfile.ZipFile(io.BytesIO(omni_raw), "r") as zin, zipfile.ZipFile(omni_out_buf, "w") as zout:
         for info in zin.infolist():
             udata = zin.read(info.filename)
+            if info.filename == "greprefs.js":
+                gs = udata.decode("utf-8", "replace")
+                gs = gs.replace(
+                    "http://detectportal.kai.jiophone.net/success.txt",
+                    "http://detectportal.firefox.com/success.txt",
+                )
+                udata = gs.encode("utf-8")
             if info.filename == "chrome/chrome/content/settings.js":
                 s = udata.decode("utf-8", "replace")
                 s = s.replace('let saved_ver="12";', 'let saved_ver="13";', 1)

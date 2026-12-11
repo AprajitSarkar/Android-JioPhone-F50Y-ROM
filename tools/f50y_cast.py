@@ -606,6 +606,7 @@ STANDALONE_HTML = r"""<!doctype html>
       <button onclick="vol(1)" title="Volume Up">🔊</button>
       <button onclick="toggleFullscreen()" id="fsBtn" title="Fullscreen Mode">⛶ Full</button>
       <button onclick="toggleScreenOnly()" title="Screen Only">📱 Fit</button>
+      <a href="/edl" style="text-decoration:none;"><button type="button" title="EDL Dump & Logs">🛠 EDL</button></a>
       <label class="kb-lbl"><input type="checkbox" id="kb" checked> Keys</label>
     </div>
     <div class="screen-wrap" id="screenWrap">
@@ -888,7 +889,7 @@ def _nodelay(handler: BaseHTTPRequestHandler) -> None:
 
 def handle_cast_get(handler: BaseHTTPRequestHandler, cast: F50YCastSession) -> bool:
     path = handler.path.split("?", 1)[0]
-    if path == "/cast":
+    if path in ("/cast", "/"):
         _nodelay(handler)
         body = STANDALONE_HTML.encode("utf-8")
         handler.send_response(200)
