@@ -482,7 +482,13 @@ class F50YCastSession:
                     buf.extend(chunk)
                 import io
                 out_j = io.BytesIO()
-                Image.frombytes("RGBA", (w, h), bytes(buf)).convert("RGB").save(out_j, format="JPEG", quality=75)
+                img = Image.frombytes("RGBA", (w, h), bytes(buf)).convert("RGB")
+                if w <= 480:
+                    img.save(out_j, format="PNG", compress_level=1)
+                    mime_now = "image/png"
+                else:
+                    img.save(out_j, format="JPEG", quality=92, subsampling=0)
+                    mime_now = "image/jpeg"
                 frame = out_j.getvalue()
                 fps_cnt += 1
                 now = time.time()
@@ -493,7 +499,7 @@ class F50YCastSession:
                         fps_t0 = now
                         fps_cnt = 0
                     self._frame = frame
-                    self._mime = "image/jpeg"
+                    self._mime = mime_now
                     self._seq += 1
                     self._error = ""
                     self._cond.notify_all()
