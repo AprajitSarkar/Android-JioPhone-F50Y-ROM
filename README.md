@@ -32,9 +32,13 @@ Genuine **Android 6.0.1 (`CyanogenMod 13 / armeabi-v7a`)** port, **F50Y DroidOS 
 | :---: | :---: | :---: |
 | ![Flipper NFC Clean Scan](docs/screenshots/nfc_scanning.png) | ![Flipper NFC Tools](docs/screenshots/nfc_tools.png) | ![F50Y Bluetooth Link](docs/screenshots/nfc_bt.png) |
 
-| Android Companion (Scan) | Companion Emulate & Clone | Companion Power Lab |
+| Volume Control Bar Overlay | Bluetooth Long-Press Settings | Android Companion (Scan) |
 | :---: | :---: | :---: |
-| ![Companion Scan](docs/screenshots/companion_ui.png) | ![Companion Emulate](docs/screenshots/companion_emulate.png) | ![Companion Lab Tools](docs/screenshots/companion_tools.png) |
+| ![JioPhone Volume Bar](docs/screenshots/panel_volume.png) | ![Bluetooth Long-Press Settings](docs/screenshots/panel_bt_settings.png) | ![Companion Scan](docs/screenshots/companion_ui.png) |
+
+| Companion Emulate & Clone | Companion Saved Files | Companion Power Lab |
+| :---: | :---: | :---: |
+| ![Companion Emulate](docs/screenshots/companion_emulate.png) | ![Companion Files](docs/screenshots/companion_files.png) | ![Companion Lab Tools](docs/screenshots/companion_tools.png) |
 
 ---
 
@@ -60,10 +64,10 @@ Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`,
     - Hold **`3s` anywhere** -> **Instant Home** (`KEY_HOME` fires at 3.0s without needing release)
     - Hold **`5s` anywhere** -> **Power Menu** (`Power off / Reboot / Airplane mode`)
   - **Soft Left (`139`):**
-    - Short tap in **Apps Menu (`MenuActivity`)** on a custom app -> **Uninstall Pop-up (`Yes` / `No`)** (`Call` button does the same!)
-    - Short tap everywhere else -> Opens & cycles JioPhone **Control Center (`PanelActivity`)**: `Quick Access (3x3)` -> `Notices (Live Alerts)` -> `Close` (`127.0.0.1:18840` IPC)
+    - **Single Click in any app** -> Opens / closes JioPhone **Notifications (`PanelActivity` `Notices`)**
+    - **Double Click (`< 320ms`) in any app** -> Opens / closes JioPhone **Quick Status Bar (`PanelActivity` `3x4` grid)** (`127.0.0.1:18840` IPC with `OK` handshake)
     - Hold **`>= 600ms`** -> **Options Menu (`KEY_MENU`)**
-  - **`0` Key (`11`):** Short = `0` / Space | **Hold `>= 550ms` = Hardware Flashlight Toggle** (`/sys/class/leds/flashlight/brightness` `0`/`255` from any screen!)
+  - **`0` Key (`11`):** Short = `0` / Space | **Hold `>= 550ms` = Hardware Flashlight Toggle** (`/sys/class/leds/flashlight/brightness` `127`/`0` from any screen!)
   - **Soft Right (`158`):**
     - Short tap -> **Back**
     - Hold **`>= 550ms`** -> Opens **Custom D-Pad Recent Apps Manager (`RecentsActivity`)** (`Up/Down` through apps & `Close All`, `Left/Right` switches between Open App card and `[X]` Force-Stop/Close button)
@@ -71,9 +75,9 @@ Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`,
   - **`*` Key (`522`):** Short = `*` | **Hold `>= 450ms` = Volume Dialog Mode** (`Up/Down` adjusts volume)
   - **`#` Key (`523`):** Short = `#` / T9 mode (`abc` / `ABC` / `123`) | **Hold `>= 550ms` = Toggle D-Pad Mouse Cursor Mode** (D-Pad glides cursor @ 60Hz, Center OK = Left Click, `*` = Scroll Up, `#` = Scroll Down)
 - **Built-in Keypad Apps (`tools/f50y_android_apps.py`, `tools/f50y_convx_app.py`, `tools/f50y_youtube_app.py`, `tools/f50y_nfc_app.py`, & `tools/f50y_cloud_app.py`):**
-  - `F50YLauncher.apk` (`com.f50y.launcher` v4 + `tools/f50y_panel_app.py`): Borderless `240x320` Home Screen with live **Clock + Seconds**, **Now Playing controls (`<< Prev | Play/Pause | Next >>`)**, live **TORCH / Alert indicators**, JioPhone **Quick Access (`3x3` D-pad tiles: Wi-Fi, Data, Torch LED, Bluetooth, Brightness, Volume, Hotspot, Airplane, Notices)** & **`F50YNotifService` Notification Center**, `MenuActivity` (`Call`/`Soft-L` uninstall), `RecentsActivity`, and `DialpadActivity`.
+  - `F50YLauncher.apk` (`com.f50y.launcher` v4 + `tools/f50y_panel_app.py`): Borderless `240x320` Home Screen with live **Clock + Seconds**, **Now Playing controls (`<< Prev | Play/Pause | Next >>`)**, live **NFC / TORCH / Alert indicators**, JioPhone **Quick Status Bar (`3x4` D-pad tiles: Wi-Fi, Data, Torch `127`/`0`, Bluetooth, Location, Volume Bar beside Location, Brightness, Hotspot, Airplane, NFC Status Toggle, Settings, Notices)** with **Long-Press (`>= 520ms` `OK` or Touch Hold) to open each item's Android Settings**, **`⚙ Set`** header shortcut, **`F50YNotifService` Notification Center**, `MenuActivity` (`Call` uninstall), `RecentsActivity`, and `DialpadActivity`.
   - `YouTube.apk` (`com.f50y.youtube`): Native hardware-accelerated H.264 + AAC player with loopback proxy, full-width big card Home/Category feeds (`All`, `Music`, `Tech`, `Gaming`, `Cricket`, `News`), **144p / 240p / 360p / 480p / 720p / 1080p Quality Picker (`0`)**, **`#` / `Full` Landscape (`-90°`/`+90°`) & Vertical Fullscreen (`2` flips orientation)**, **`1`/`3` Volume Down/Up**, `Left/Right` (or `Up/Down` in landscape) `±10s` seek, T9 Search, Saved Watchlist & Up Next.
-  - `F50YNfc.apk` (`com.f50y.nfc` v2 + `tools/f50y_nfcd.c`) & `F50YNfcCompanion.apk` (`com.f50y.nfc.companion`): Flipper Zero-style **NXP NQ330 (`/dev/nq-nci`) NFC Suite** with minimal `"Scanning..."` UI until tag capture, **NTAG213/215/216 full memory dump**, **EMV PPSE applet identification**, **Reader Sniffer (`Detect Reader`)**, **Gen2/Magic UID Cloning**, **Raw APDU Console**, Flipper `.nfc` + `.json` file export, and a **Bluetooth RFCOMM SPP Companion (`F50YNfcCompanion.apk`)** so modern Android phones (tested on Poco F5) can pair & remotely control the F50Y's NFC hardware and save `.nfc` dumps locally (`Downloads/F50Y_NFC/`).
+  - `F50YNfc.apk` (`com.f50y.nfc` v2 + `tools/f50y_nfcd.c`) & `F50YNfcCompanion.apk` (`com.f50y.nfc.companion`): Flipper Zero-style **NXP NQ330 (`/dev/nq-nci`) NFC Suite** with **persistent top System Status Bar NFC icon (`ic_stat_nfc`)** + **headless background Bluetooth RFCOMM control (`NfcBtService`)** even when the phone NFC app is closed, minimal `"Scanning..."` UI until tag capture, **NTAG213/215/216 full memory dump**, **EMV PPSE applet identification**, **Reader Sniffer (`Detect Reader`)**, **Gen2/Magic UID Cloning**, **Raw APDU Console**, Flipper `.nfc` + `.json` file export, and a **Bluetooth RFCOMM SPP Companion (`F50YNfcCompanion.apk`)** with **automatic Bluetooth reconnect** and **live F50Y battery telemetry (`BAT|<pct>|<chg>`)** so modern Android phones (tested live on Poco F5) always stay linked, monitor F50Y battery charge %, remotely control the F50Y's NFC hardware, and save `.nfc` dumps locally (`Downloads/F50Y_NFC/`).
   - `F50YCloud.apk` (`com.f50y.cloud` + `tools/f50y_cloudd.c`): **Self-Hosted Cloud Phone (`:8080`)** running directly on the F50Y over Wi-Fi (zero PC/USB needed) — open in any phone browser for fullscreen touch mirror + native phone soft keyboard + dynamic CPU display sizing (`360x480`, `480x640`, `300x640`) that resets to `240x320` on Stop.
   - `ConvxMusic.apk` (`com.convx.music` v2.1): Lightweight YouTube Music streamer & offline MP3 player (`160k AAC` background playback with loopback proxy), featuring clean Queue/Up-Next info (no lyrics clutter), **unlimited Radio Up-Next auto-loading (`youtubei/v1/next`) & infinite Search/Home pagination**, and an auto-focused **`2.Search`** tab (press **OK** to search or **Down** for Quick Picks, plus quick **Search** header button).
   - `F50YKeyIME.apk` (`com.f50y.ime` v2): Multi-tap `abc` / `ABC` / `123` hardware keypad IME.

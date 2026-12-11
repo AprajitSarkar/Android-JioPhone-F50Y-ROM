@@ -67,6 +67,7 @@ LAUNCHER_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <uses-permission android:name="android.permission.MODIFY_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.REAL_GET_TASKS" />
     <uses-permission android:name="android.permission.REMOVE_TASKS" />
     <uses-permission android:name="android.permission.FORCE_STOP_PACKAGES" />
@@ -630,6 +631,7 @@ public class LauncherActivity extends Activity {
         f.addAction("com.android.music.playstatechanged");
         f.addAction(F50YNotifService.ACTION_ALERTS_CHANGED);
         f.addAction(F50YNotifService.ACTION_TORCH_SYNC);
+        f.addAction("com.f50y.nfc.NFC_STATE");
         registerReceiver(tickRx, f);
         clockHandler.removeCallbacks(clockTask);
         clockHandler.postDelayed(clockTask, 1000L);
@@ -680,12 +682,14 @@ public class LauncherActivity extends Activity {
         homeDate.setText(dt);
         homeWifiInfo.setText(ssid + (bat >= 0 ? "  \u2022  " + bat + "%" : ""));
         boolean torchOn = PanelActivity.isTorchOn();
+        boolean nfcOn = "1".equals(PanelActivity.readNfcState()[0]);
         int alertCount = F50YNotifService.getAlertCount();
         StringBuilder sbLeft = new StringBuilder("F50Y");
+        if (nfcOn) sbLeft.append(" \u2022 NFC");
         if (torchOn) sbLeft.append(" \u2022 TORCH");
         if (alertCount > 0) sbLeft.append(" \u2022 ").append(alertCount).append(alertCount == 1 ? " alert" : " alerts");
         homeStatusLeft.setText(sbLeft.toString());
-        homeStatusLeft.setTextColor(torchOn ? 0xFFFACC15 : 0xFF38BDF8);
+        homeStatusLeft.setTextColor(torchOn ? 0xFFFACC15 : (nfcOn ? 0xFFFF8200 : 0xFF38BDF8));
         if (homeSoftLeft != null) {
             homeSoftLeft.setText(alertCount > 0 ? ("Alerts(" + alertCount + ")") : "Quick");
             homeSoftLeft.setTextColor(alertCount > 0 ? 0xFFFACC15 : 0xFFCBD5E1);

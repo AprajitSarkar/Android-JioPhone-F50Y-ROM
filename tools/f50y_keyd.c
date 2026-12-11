@@ -297,26 +297,25 @@ static void toggle_hardware_flashlight(void) {
     char buf[16] = "0";
     ssize_t n = read(fd, buf, sizeof(buf) - 1);
     int cur = (n > 0) ? atoi(buf) : 0;
-    const char *val = (cur > 0) ? "0\n" : "255\n";
+    const char *val = (cur > 0) ? "0\n" : "127\n";
     lseek(fd, 0, SEEK_SET);
     (void)write(fd, val, strlen(val));
     close(fd);
     (void)send_panel_ipc("TORCH_SYNC\n");
 }
 
-static void trigger_statusbar_cycle(int prev_shade) {
+static void trigger_panel_mode(int open_qs) {
     if (fork_child_clean() != 0) return;
 
-    if (!prev_shade && cmd_contains("dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus='", "MenuActivity")) {
-        notify_parent('M');
+    if (send_panel_ipc(open_qs ? "PANEL_QS\n" : "PANEL_NOTIF\n") == 0) {
         _exit(0);
     }
 
-    if (send_panel_ipc("PANEL_CYCLE\n") == 0) {
-        _exit(0);
-    }
-
-    (void)system("am start -n com.f50y.launcher/.PanelActivity >/dev/null 2>&1");
+    (void)system(
+        open_qs
+        ? "am start -n com.f50y.launcher/.PanelActivity --ei tab 0 >/dev/null 2>&1"
+        : "am start -n com.f50y.launcher/.PanelActivity --ei tab 1 >/dev/null 2>&1"
+    );
     _exit(0);
 }
 
@@ -403,6 +402,7 @@ static void trigger_recents(void) {
 }
 
 int main(int argc, char **argv) {
+    signal(SIGHUP, SIG_IGN);
     if (argc > 1 && strcmp(argv[1], "--daemon") == 0) {
         if (daemon(0, 0) != 0) return 1;
     }
@@ -454,8 +454,8 @@ int main(int argc, char **argv) {
     int red_down = 0, red_wake = 0, red_home_sent = 0, red_menu_sent = 0;
     uint64_t red_down_ms = 0;
 
-    int sleft_down = 0, sleft_long = 0;
-    uint64_t sleft_down_ms = 0;
+    int sleft_down = 0, sleft_long = 0, sleft_pending = 0;
+    uint64_t sleft_down_ms = 0, sleft_pending_ms = 0;
 
     int sright_down = 0, sright_long = 0;
     uint64_t sright_down_ms = 0;
@@ -472,8 +472,8 @@ int main(int argc, char **argv) {
     struct pollfd pfds[9];
     while (g_running) {
         int any_dir = mouse_mode && (dir_up || dir_dn || dir_lt || dir_rt);
-        int any_timer = red_down || sleft_down || sright_down || star_down || pound_down || zero_down || vol_mode || kg_unlocking;
-        int timeout_ms = any_dir ? 16 : (any_timer ? 40 : -1);
+        int any_timer = red_down || sleft_down || sleft_pending || sright_down || star_down || pound_down || zero_down || vol_mode || kg_unlocking;
+        int timeout_ms = any_dir ? 16 : (any_timer ? 30 : -1);
 
         int nfds = 0;
         for (int i = 0; i < g_num_src; i++) {
@@ -608,9 +608,13 @@ int main(int argc, char **argv) {
                             sleft_down_ms = t;
                         } else if (!v && sleft_down) {
                             if (!sleft_long) {
-                                int next_st = (shade_state == 0) ? 1 : ((shade_state == 1) ? 2 : 0);
-                                trigger_statusbar_cycle(shade_state);
-                                shade_state = next_st;
+                                if (sleft_pending) {
+                                    sleft_pending = 0;
+                                    trigger_panel_mode(1); /* Double-click -> Status Bar */
+                                } else {
+                                    sleft_pending = 1;
+                                    sleft_pending_ms = t;
+                                }
                             }
                             sleft_down = 0;
                         }
@@ -716,7 +720,12 @@ int main(int argc, char **argv) {
             emit_key(KEY_POWER, 1);
             red_menu_sent = 1;
         }
+        if (sleft_pending && !sleft_down && (t - sleft_pending_ms) >= 320ULL) {
+            sleft_pending = 0;
+            trigger_panel_mode(0); /* Single-click -> Notifications */
+        }
         if (sleft_down && !sleft_long && (t - sleft_down_ms) >= 600ULL) {
+            sleft_pending = 0;
             vol_mode = 0;
             shade_state = 0;
             tap_key(KEY_MENU);

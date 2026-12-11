@@ -199,7 +199,10 @@ public class CompanionActivity extends Activity {
 
     // Transport state (Bluetooth primary + LAN optional)
     private volatile boolean connected = false;
+    private volatile boolean btConnecting = false;
     private volatile String peerLabel = "Not Linked";
+    private volatile int f50yBattery = -1;
+    private volatile int f50yCharging = 0;
     private volatile BluetoothSocket btSock;
     private volatile Socket lanSock;
     private volatile OutputStream linkOut;
@@ -207,7 +210,7 @@ public class CompanionActivity extends Activity {
     private String lastLanIp = "192.168.1.137";
 
     // Header UI
-    private TextView linkPillTv, chipInfoTv;
+    private TextView linkPillTv, batPillTv, chipInfoTv;
     private Button btnPairLink;
 
     // Bottom Navigation Tabs
@@ -256,12 +259,48 @@ public class CompanionActivity extends Activity {
         }
     };
 
+    private final Runnable autoReconnectTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!closing) {
+                if (!connected && !btConnecting) {
+                    autoConnectPreferredF50Y();
+                } else if (connected) {
+                    // Lightweight keepalive & live battery sync
+                    OutputStream out = linkOut;
+                    if (out != null) {
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                try {
+                                    OutputStream o = linkOut;
+                                    if (o != null) { o.write("PING\n".getBytes("UTF-8")); o.flush(); }
+                                } catch (Exception ignored) {}
+                            }
+                        }).start();
+                    }
+                }
+                ui.postDelayed(this, connected ? 12000L : 4000L);
+            }
+        }
+    };
+
     private final BroadcastReceiver btRx = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (intent == null) return;
             String act = intent.getAction();
-            if (BluetoothDevice.ACTION_FOUND.equals(act)) {
+            if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(act)) {
+                int st = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1);
+                if (st == BluetoothAdapter.STATE_ON && !connected && !btConnecting) {
+                    ui.postDelayed(new Runnable() {
+                        @Override public void run() { autoConnectPreferredF50Y(); }
+                    }, 500L);
+                } else if (st == BluetoothAdapter.STATE_OFF) {
+                    disconnectLink();
+                    peerLabel = "Bluetooth OFF";
+                    updateLinkBadge();
+                }
+            } else if (BluetoothDevice.ACTION_FOUND.equals(act)) {
                 BluetoothDevice dev = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
                 if (dev != null) {
                     boolean exists = false;
@@ -339,7 +378,7 @@ public class CompanionActivity extends Activity {
         hRow.addView(btnPairLink, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(38)));
         header.addView(hRow);
 
-        // Live link badge row
+        // Live link + remote battery badge row
         LinearLayout sRow = new LinearLayout(this);
         sRow.setOrientation(LinearLayout.HORIZONTAL);
         sRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -347,8 +386,18 @@ public class CompanionActivity extends Activity {
         linkPillTv = new TextView(this);
         linkPillTv.setTextSize(12f);
         linkPillTv.setTypeface(Typeface.DEFAULT_BOLD);
-        linkPillTv.setPadding(dp(10), dp(4), dp(10), dp(4));
-        sRow.addView(linkPillTv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        linkPillTv.setPadding(dp(10), dp(5), dp(10), dp(5));
+        sRow.addView(linkPillTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        batPillTv = new TextView(this);
+        batPillTv.setTextSize(12f);
+        batPillTv.setTypeface(Typeface.DEFAULT_BOLD);
+        batPillTv.setPadding(dp(10), dp(5), dp(10), dp(5));
+        batPillTv.setVisibility(View.GONE);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.setMargins(dp(8), 0, 0, 0);
+        sRow.addView(batPillTv, blp);
+
         header.addView(sRow);
 
         root.addView(header);
@@ -393,7 +442,8 @@ public class CompanionActivity extends Activity {
         switchTab(0);
         updateLinkBadge();
         reloadPhoneFiles();
-        autoConnectPreferredF50Y();
+        tryEnableBtAndAutoConnect();
+        ui.postDelayed(autoReconnectTask, 1500L);
     }
 
     @Override
@@ -402,7 +452,9 @@ public class CompanionActivity extends Activity {
         IntentFilter f = new IntentFilter();
         f.addAction(BluetoothDevice.ACTION_FOUND);
         f.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+        f.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
         registerReceiver(btRx, f);
+        if (!connected && !btConnecting) autoConnectPreferredF50Y();
     }
 
     @Override
@@ -414,6 +466,7 @@ public class CompanionActivity extends Activity {
     @Override
     protected void onDestroy() {
         closing = true;
+        ui.removeCallbacks(autoReconnectTask);
         disconnectLink();
         super.onDestroy();
     }
@@ -850,15 +903,31 @@ public class CompanionActivity extends Activity {
         if (connected) {
             gd.setColor(0xFF064E3B);
             gd.setStroke(dp(1), C_GREEN);
-            linkPillTv.setText("CONNECTED: " + peerLabel + (rfMode.equals("IDLE") ? "" : ("  [" + rfMode + "]")));
+            linkPillTv.setText("BT: " + peerLabel + (rfMode.equals("IDLE") ? "" : (" [" + rfMode + "]")));
             linkPillTv.setTextColor(C_GREEN);
         } else {
             gd.setColor(0xFF1E293B);
             gd.setStroke(dp(1), 0xFF334155);
-            linkPillTv.setText("NOT CONNECTED - Tap 'Bluetooth' to pair F50Y");
+            linkPillTv.setText(btConnecting ? "Auto-connecting F50Y..." : "Waiting BT - Auto linking F50Y");
             linkPillTv.setTextColor(0xFFFACC15);
         }
         linkPillTv.setBackground(gd);
+
+        if (batPillTv != null) {
+            if (connected && f50yBattery >= 0) {
+                batPillTv.setVisibility(View.VISIBLE);
+                int bCol = (f50yBattery <= 20) ? 0xFFF87171 : (f50yBattery <= 50 ? 0xFFFACC15 : C_GREEN);
+                GradientDrawable bgd = new GradientDrawable();
+                bgd.setColor(0xFF162235);
+                bgd.setCornerRadius(dp(8));
+                bgd.setStroke(dp(1), bCol);
+                batPillTv.setBackground(bgd);
+                batPillTv.setTextColor(bCol);
+                batPillTv.setText("F50Y " + f50yBattery + "%" + (f50yCharging == 1 ? "+" : ""));
+            } else {
+                batPillTv.setVisibility(View.GONE);
+            }
+        }
     }
 
     private void requestRuntimePermissions() {
@@ -909,7 +978,18 @@ public class CompanionActivity extends Activity {
         return dev.getAddress();
     }
 
+    private void tryEnableBtAndAutoConnect() {
+        try {
+            BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
+            if (ba != null && hasBtPerm() && !ba.isEnabled()) {
+                ba.enable();
+            }
+        } catch (Exception ignored) {}
+        autoConnectPreferredF50Y();
+    }
+
     private void autoConnectPreferredF50Y() {
+        if (connected || btConnecting) return;
         BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
         if (ba == null || !ba.isEnabled() || !hasBtPerm()) return;
         try {
@@ -1069,6 +1149,8 @@ public class CompanionActivity extends Activity {
     }
 
     private void connectBluetooth(final BluetoothDevice dev) {
+        if (btConnecting) return;
+        btConnecting = true;
         disconnectLink();
         peerLabel = "Connecting BT...";
         updateLinkBadge();
@@ -1086,25 +1168,26 @@ public class CompanionActivity extends Activity {
                         s = dev.createInsecureRfcommSocketToServiceRecord(SPP_UUID);
                         s.connect();
                     } catch (final Exception second) {
+                        btConnecting = false;
                         ui.post(new Runnable() {
                             @Override public void run() {
-                                peerLabel = "BT Connect Failed";
+                                peerLabel = "BT Retrying...";
                                 updateLinkBadge();
-                                toast("BT connect failed: " + second.getMessage());
                             }
                         });
                         return;
                     }
                 }
+                btConnecting = false;
                 btSock = s;
                 try {
                     linkOut = s.getOutputStream();
                     connected = true;
-                    peerLabel = safeBtName(dev) + " (BT)";
+                    peerLabel = safeBtName(dev);
                     ui.post(new Runnable() {
                         @Override public void run() {
                             updateLinkBadge();
-                            toast("Linked via Bluetooth to " + safeBtName(dev));
+                            toast("Linked to " + safeBtName(dev));
                         }
                     });
                     sendRemoteCmd("PING");
@@ -1117,7 +1200,9 @@ public class CompanionActivity extends Activity {
                     }
                 } catch (Exception ignored) {
                 } finally {
+                    btConnecting = false;
                     connected = false;
+                    f50yBattery = -1;
                     peerLabel = "Disconnected";
                     ui.post(new Runnable() { @Override public void run() { updateLinkBadge(); } });
                 }
@@ -1207,8 +1292,27 @@ public class CompanionActivity extends Activity {
     }
 
     private void handleRemoteLine(String line) {
-        if (line.startsWith("PONG|") || line.startsWith("STATUS|")) {
+        if (line.startsWith("BAT|")) {
+            String[] p = line.split("\\|");
+            if (p.length >= 2) {
+                try { f50yBattery = Integer.parseInt(p[1].trim()); } catch (Exception ignored) {}
+            }
+            if (p.length >= 3) {
+                try { f50yCharging = Integer.parseInt(p[2].trim()); } catch (Exception ignored) {}
+            }
+            updateLinkBadge();
+        } else if (line.startsWith("PONG|") || line.startsWith("STATUS|")) {
+            if (line.contains("bat=")) {
+                try {
+                    String after = line.substring(line.indexOf("bat=") + 4);
+                    int bar = after.indexOf('|');
+                    String num = bar >= 0 ? after.substring(0, bar) : after;
+                    int bv = Integer.parseInt(num.trim());
+                    if (bv >= 0 && bv <= 100) f50yBattery = bv;
+                } catch (Exception ignored) {}
+            }
             chipInfoTv.setText(line.replace('|', ' '));
+            updateLinkBadge();
         } else if (line.startsWith("STATE|")) {
             String st = line.substring(6);
             if (st.startsWith("RX_")) rfMode = "RX";

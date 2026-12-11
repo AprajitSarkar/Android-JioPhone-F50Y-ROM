@@ -82,13 +82,20 @@ public class BootReceiver extends BroadcastReceiver {
 
 NFC_BT_SERVICE_JAVA = r"""package com.f50y.nfc;
 
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothServerSocket;
 import android.bluetooth.BluetoothSocket;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.os.BatteryManager;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
@@ -116,14 +123,52 @@ public class NfcBtService extends Service {
     public static final String ACTION_EVENT = "com.f50y.nfc.EVENT";
     public static final String ACTION_BT_STATE = "com.f50y.nfc.BT_STATE";
     public static final String ACTION_FILES_CHANGED = "com.f50y.nfc.FILES_CHANGED";
+    public static final String ACTION_NFC_STATE = "com.f50y.nfc.NFC_STATE";
+    public static final String ACTION_TOGGLE = "com.f50y.nfc.TOGGLE";
+    public static final String ACTION_SET = "com.f50y.nfc.SET";
     private static final int NFCD_PORT = 18820;
     private static final int LAN_PORT = 18825;
+    private static final int NOTIF_ID = 101;
     private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
 
     private static volatile NfcBtService instance;
     private static volatile String lastBtPeer = "";
     private static volatile boolean btListening = false;
     private static volatile boolean nfcdConnected = false;
+    private static volatile boolean nfcEnabled = true;
+    private static volatile String activeRfState = "IDLE";
+    private static volatile int lastBatPct = -1;
+    private static volatile int lastBatChg = 0;
+
+    private final BroadcastReceiver sysRx = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            String act = intent.getAction();
+            if (Intent.ACTION_BATTERY_CHANGED.equals(act)) {
+                int lv = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int sc = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                int st = intent.getIntExtra(BatteryManager.EXTRA_STATUS, 0);
+                int pct = (lv >= 0 && sc > 0) ? (lv * 100) / sc : readSysBattery();
+                int chg = (st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL) ? 1 : 0;
+                if (pct != lastBatPct || chg != lastBatChg) {
+                    lastBatPct = pct;
+                    lastBatChg = chg;
+                    sendBatteryTelemetry();
+                }
+            } else if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(act)) {
+                int state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1);
+                if (state == BluetoothAdapter.STATE_ON && nfcEnabled) {
+                    restartBtServer();
+                } else if (state == BluetoothAdapter.STATE_OFF && nfcEnabled) {
+                    try {
+                        BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
+                        if (ba != null) ba.enable();
+                    } catch (Exception ignored) {}
+                }
+            }
+        }
+    };
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile boolean running = true;
@@ -158,6 +203,14 @@ public class NfcBtService extends Service {
         return nfcdConnected;
     }
 
+    public static boolean isNfcEnabled() {
+        return nfcEnabled;
+    }
+
+    public static String getActiveRfState() {
+        return activeRfState;
+    }
+
     @Override
     public IBinder onBind(Intent intent) {
         return null;
@@ -168,23 +221,143 @@ public class NfcBtService extends Service {
         super.onCreate();
         instance = this;
         running = true;
+        SharedPreferences sp = getSharedPreferences("f50y_nfc_prefs", MODE_PRIVATE);
+        nfcEnabled = sp.getBoolean("nfc_enabled", true);
+        if (nfcEnabled) {
+            try {
+                BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
+                if (ba != null && !ba.isEnabled()) ba.enable();
+            } catch (Exception ignored) {}
+        }
+        IntentFilter sf = new IntentFilter();
+        sf.addAction(Intent.ACTION_BATTERY_CHANGED);
+        sf.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
+        registerReceiver(sysRx, sf);
         startNfcdLoop();
         startBtAcceptLoop();
         startLanAcceptLoop();
+        updateStatusBarNfcIcon();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         instance = this;
-        if (intent != null && "RESTART_BT".equals(intent.getAction())) {
-            restartBtServer();
+        if (intent != null) {
+            String act = intent.getAction();
+            if ("RESTART_BT".equals(act)) {
+                setNfcEnabled(true);
+                restartBtServer();
+            } else if (ACTION_TOGGLE.equals(act)) {
+                setNfcEnabled(!nfcEnabled);
+            } else if (ACTION_SET.equals(act)) {
+                setNfcEnabled(intent.getBooleanExtra("enabled", true));
+            }
         }
+        updateStatusBarNfcIcon();
         return START_STICKY;
+    }
+
+    public synchronized void setNfcEnabled(boolean enable) {
+        nfcEnabled = enable;
+        getSharedPreferences("f50y_nfc_prefs", MODE_PRIVATE).edit().putBoolean("nfc_enabled", enable).apply();
+        if (enable) {
+            try {
+                BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
+                if (ba != null && !ba.isEnabled()) ba.enable();
+            } catch (Exception ignored) {}
+            restartBtServer();
+        } else {
+            activeRfState = "IDLE";
+            sendRawNfcd("STOP");
+            closeBtPeersOnly();
+        }
+        updateStatusBarNfcIcon();
+    }
+
+    private void updateStatusBarNfcIcon() {
+        try {
+            File sf = new File(getStorageDir(this), ".nfc_state");
+            String stVal = (nfcEnabled ? "1" : "0") + "|" + activeRfState + "|" + lastBtPeer;
+            try (FileOutputStream fos = new FileOutputStream(sf)) {
+                fos.write(stVal.getBytes("UTF-8"));
+            } catch (Exception ignored) {}
+        } catch (Exception ignored) {}
+
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nfcEnabled) {
+                Intent openI = new Intent(this, NfcActivity.class);
+                openI.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                PendingIntent pi = PendingIntent.getActivity(this, 0, openI, PendingIntent.FLAG_UPDATE_CURRENT);
+                String title;
+                if ("SCAN".equals(activeRfState)) title = "NFC Scanning...";
+                else if ("TX".equals(activeRfState)) title = "NFC Emulating Card";
+                else if ("SNIFF".equals(activeRfState)) title = "NFC Detecting Reader";
+                else if ("WRITE".equals(activeRfState) || "CLONE".equals(activeRfState) || "APDU".equals(activeRfState)) {
+                    title = "NFC " + activeRfState + " Active";
+                } else if (lastBtPeer.length() > 0) {
+                    title = "NFC BT: " + lastBtPeer;
+                } else {
+                    title = "NFC On (Ready)";
+                }
+                String sub = (lastBtPeer.length() > 0)
+                    ? "Bluetooth Bridge active - Control from Phone"
+                    : "Tap to open F50Y Flipper or connect Bluetooth";
+                Notification n = new Notification.Builder(this)
+                    .setSmallIcon(R.drawable.ic_stat_nfc)
+                    .setContentTitle(title)
+                    .setContentText(sub)
+                    .setOngoing(true)
+                    .setPriority(Notification.PRIORITY_LOW)
+                    .setContentIntent(pi)
+                    .build();
+                startForeground(NOTIF_ID, n);
+            } else {
+                stopForeground(true);
+                if (nm != null) nm.cancel(NOTIF_ID);
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            Intent bc = new Intent(ACTION_NFC_STATE);
+            bc.putExtra("enabled", nfcEnabled);
+            bc.putExtra("mode", activeRfState);
+            bc.putExtra("peer", lastBtPeer);
+            sendBroadcast(bc);
+        } catch (Exception ignored) {}
+    }
+
+    private void closeBtPeersOnly() {
+        btListening = false;
+        lastBtPeer = "";
+        synchronized (peerLock) {
+            try { if (btServerSock != null) btServerSock.close(); } catch (Exception ignored) {}
+            try { if (btClientOut != null) btClientOut.close(); } catch (Exception ignored) {}
+            btServerSock = null;
+            btClientOut = null;
+        }
+        broadcastBtState();
+    }
+
+    private void sendRawNfcd(final String cmd) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    OutputStream out;
+                    synchronized (nfcdLock) { out = nfcdOut; }
+                    if (out != null) {
+                        out.write((cmd + "\n").getBytes("UTF-8"));
+                        out.flush();
+                    }
+                } catch (Exception ignored) {}
+            }
+        }).start();
     }
 
     @Override
     public void onDestroy() {
         running = false;
+        try { unregisterReceiver(sysRx); } catch (Exception ignored) {}
         closePeers();
         synchronized (nfcdLock) {
             try { if (nfcdSock != null) nfcdSock.close(); } catch (Exception ignored) {}
@@ -308,13 +481,34 @@ public class NfcBtService extends Service {
         sendToRemotePeers("PUSH_FILE|" + tagObj.toString());
     }
 
+    private int readSysBattery() {
+        try {
+            BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
+            if (bm != null) {
+                int p = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                if (p >= 0 && p <= 100) return p;
+            }
+        } catch (Exception ignored) {}
+        return lastBatPct;
+    }
+
+    private void sendBatteryTelemetry() {
+        int pct = readSysBattery();
+        if (pct < 0) pct = lastBatPct;
+        if (pct >= 0) {
+            sendToRemotePeers("BAT|" + pct + "|" + lastBatChg);
+        }
+    }
+
     public void sendCommand(final String cmd) {
         if (cmd == null) return;
         String t = cmd.trim();
         if ("PING".equals(t)) {
             BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
             String bname = ba != null && ba.getName() != null ? ba.getName() : "F50Y";
-            sendToRemotePeers("PONG|chip=NQ330|bt=" + bname);
+            int pct = readSysBattery();
+            sendToRemotePeers("PONG|chip=NQ330|bt=" + bname + "|bat=" + pct);
+            sendBatteryTelemetry();
             return;
         }
         if ("LIST_FILES".equals(t)) {
@@ -336,6 +530,9 @@ public class NfcBtService extends Service {
             deleteSavedFile(t.substring(12).trim());
             sendToRemotePeers("FILES|" + listSavedJson().toString());
             return;
+        }
+        if (!nfcEnabled && (t.startsWith("RX_") || t.startsWith("TX_") || t.startsWith("WRITE_") || t.startsWith("DETECT_") || t.startsWith("CLONE_") || t.startsWith("APDU_"))) {
+            setNfcEnabled(true);
         }
         new Thread(new Runnable() {
             @Override
@@ -404,6 +601,19 @@ public class NfcBtService extends Service {
     }
 
     private void dispatchEventLine(String line) {
+        if (line != null && line.startsWith("STATE|")) {
+            String st = line.substring(6);
+            if (st.startsWith("RX_")) activeRfState = "SCAN";
+            else if (st.startsWith("TX_")) activeRfState = "TX";
+            else if (st.startsWith("DETECT_")) activeRfState = "SNIFF";
+            else if (st.startsWith("WRITE_")) activeRfState = "WRITE";
+            else if (st.startsWith("CLONE_")) activeRfState = "CLONE";
+            else if (st.startsWith("APDU_")) activeRfState = "APDU";
+            else activeRfState = "IDLE";
+            mainHandler.post(new Runnable() {
+                @Override public void run() { updateStatusBarNfcIcon(); }
+            });
+        }
         Intent i = new Intent(ACTION_EVENT);
         i.putExtra("line", line);
         sendBroadcast(i);
@@ -457,6 +667,9 @@ public class NfcBtService extends Service {
         i.putExtra("peer", lastBtPeer);
         i.putExtra("listening", btListening);
         sendBroadcast(i);
+        mainHandler.post(new Runnable() {
+            @Override public void run() { updateStatusBarNfcIcon(); }
+        });
     }
 
     private void startBtAcceptLoop() {
@@ -464,6 +677,12 @@ public class NfcBtService extends Service {
             @Override
             public void run() {
                 while (running) {
+                    if (!nfcEnabled) {
+                        btListening = false;
+                        lastBtPeer = "";
+                        try { Thread.sleep(1500); } catch (Exception ignored) {}
+                        continue;
+                    }
                     BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
                     if (ba == null || !ba.isEnabled()) {
                         btListening = false;
@@ -496,7 +715,8 @@ public class NfcBtService extends Service {
                         synchronized (peerLock) { btClientOut = cli.getOutputStream(); }
                         broadcastBtState();
 
-                        sendToRemotePeers("PONG|chip=NQ330|bt=JioPhone F50Y");
+                        sendToRemotePeers("PONG|chip=NQ330|bt=JioPhone F50Y|bat=" + readSysBattery());
+                        sendBatteryTelemetry();
                         sendCommand("STATUS");
                         sendToRemotePeers("FILES|" + listSavedJson().toString());
 
@@ -533,7 +753,8 @@ public class NfcBtService extends Service {
                         while (running) {
                             Socket cli = srv.accept();
                             synchronized (peerLock) { lanClientOut = cli.getOutputStream(); }
-                            sendToRemotePeers("PONG|chip=NQ330|bt=JioPhone F50Y");
+                            sendToRemotePeers("PONG|chip=NQ330|bt=JioPhone F50Y|bat=" + readSysBattery());
+                            sendBatteryTelemetry();
                             sendCommand("STATUS");
                             sendToRemotePeers("FILES|" + listSavedJson().toString());
                             BufferedReader br = new BufferedReader(new InputStreamReader(cli.getInputStream(), "UTF-8"));
@@ -1705,8 +1926,51 @@ def _gen_nfc_icon_png(size: int = 96) -> bytes:
     )
 
 
+def _gen_nfc_stat_icon_png(size: int = 48) -> bytes:
+    """Monochrome white-on-transparent bold 'N' + NFC wave status bar icon."""
+    w = h = size
+    rows = []
+    for y in range(h):
+        row = bytearray([0])
+        for x in range(w):
+            # Left vertical stem + right vertical stem + diagonal forming clear 'N'
+            nx0, nx1 = w * 0.14, w * 0.50
+            ny0, ny1 = h * 0.20, h * 0.80
+            in_y = (ny0 <= y <= ny1)
+            stem_l = in_y and (abs(x - nx0) <= w * 0.065)
+            stem_r = in_y and (abs(x - nx1) <= w * 0.065)
+            t = (y - ny0) / max(1.0, (ny1 - ny0))
+            diag_x = nx0 + t * (nx1 - nx0)
+            diag = in_y and (abs(x - diag_x) <= w * 0.065)
+            # Two NFC waves to the right of the N
+            dx, dy = x - w * 0.52, y - h * 0.50
+            d = math.hypot(dx, dy)
+            waves = (dx > 0) and abs(dy) <= dx * 1.15 and (
+                abs(d - w * 0.19) <= 2.3 or abs(d - w * 0.34) <= 2.3
+            )
+            if stem_l or stem_r or diag or waves:
+                row.extend((255, 255, 255, 255))
+            else:
+                row.extend((0, 0, 0, 0))
+        rows.append(bytes(row))
+    raw = b"".join(rows)
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw, 9))
+        + chunk(b"IEND", b"")
+    )
+
+
 def build_nfc_apk(compile_fn: Callable) -> str:
-    res = {"mipmap-xhdpi/ic_launcher.png": _gen_nfc_icon_png(96)}
+    res = {
+        "mipmap-xhdpi/ic_launcher.png": _gen_nfc_icon_png(96),
+        "drawable-xhdpi/ic_stat_nfc.png": _gen_nfc_stat_icon_png(48),
+    }
     return compile_fn(
         "F50YNfc",
         os.path.join("com", "f50y", "nfc"),
