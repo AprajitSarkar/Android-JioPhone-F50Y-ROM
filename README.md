@@ -56,7 +56,7 @@ Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`,
 - **Bundled / Optional Apps:**
   - **Camera & Gallery:** CM13 `Snap` (`org.cyanogenmod.snap`) + `Gallery2`
   - **Browser & App Store:** Open-source `Lightning Browser` (`acr.browser.lightning`) + `Aurora Store` (`com.aurora.store`, Android 6.0+ Play Store client) fetched via `--fetch-apps`
-  - **Music:** Built-in `Convx` (`com.convx.music`)
+  - **Music Player (`Convx` by [cosmictaserdev-creator/Convx](https://github.com/cosmictaserdev-creator/Convx)):** Modified lightweight YouTube Music & offline MP3 player (`com.convx.music` / `ConvxMusic.apk`) adapted for QVGA non-touch keypad navigation (`160k AAC` streaming proxy, Queue/Up-Next view, quick search bar).
 - **Performance, Timezone & Wireless ADB:** Sets `dalvik.vm.dex2oat-filter=interpret-only` for fast APK installs on `405 MB` RAM, auto-loads `wlan.ko` after `wcnss` firmware boot, configures `auto_time` + `Asia/Kolkata` timezone, and starts root `adbd` over USB & TCP `:5555`.
 
 ---
@@ -67,7 +67,7 @@ Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`,
 |---|---|
 | `tools/f50y_android_port.py` | End-to-end Android 6.0.1 (`CM13`) ROM builder (`--fetch-apps`, `--build-only`, `--pack-on-phone`, `--flash`) |
 | `tools/f50y_android_apps.py` | Compiles `F50YLauncher.apk` (Home, `MenuActivity`, `RecentsActivity`, `DialpadActivity`) and `F50YKeyIME.apk` |
-| `tools/f50y_convx_app.py` | Compiles `ConvxMusic.apk` (lightweight YouTube Music & offline player tailored for QVGA D-pad) |
+| `tools/f50y_convx_app.py` | Compiles `ConvxMusic.apk` (F50Y QVGA port inspired by [cosmictaserdev-creator/Convx](https://github.com/cosmictaserdev-creator/Convx)) |
 | `tools/f50y_keyd.c` | Native ARMv7 `evdev`/`uinput` daemon for smart Red key, Soft-R Recents, Soft-L StatusBar, and `#` Mouse Mode |
 | `tools/f50y_sfhook.c` | PIC Thumb-2 SurfaceFlinger hook enabling `RGBA_8888` VirtualDisplay (`scrcpy` / `screenrecord`) alongside RGB565 LCD |
 | `tools/f50y_vinput.c` | Native ARMv7 `uinput` pointer/touch/key bridge for F50Y Web Cast |
@@ -109,6 +109,12 @@ Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`,
 - **Fastboot Lockdown (`aboot`):** JioPhone `aboot` exposes only `getvar:` and `download:` — `flash` and `boot` return `unknown command`. **Qualcomm EDL `9008`** is required for partition flashing (`is_unlocked=1` in `devinfo` lets modified `boot.img` boot cleanly).
 - **EDL Firehose ZLP Rule (`qcser.sys`):** When `<configure ... ZlpAwareHost="1" />` is active on Windows, each `256 KB` `<program>` chunk must be transmitted in one contiguous `ser.write()` to prevent flash corruption around `0x4000`.
 - **`adbd` Root & Auth:** Stock `/sbin/adbd` drops privileges at `VA 0x08dda` and enforces challenge auth; patched `adbd` preserves `uid=0(root)` over USB and TCP `:5555`.
+
+## Credits & Attributions
+
+- **Convx Music (`tools/f50y_convx_app.py` / `ConvxMusic.apk`):** Based on and adapted from the open-source **[Convx](https://github.com/cosmictaserdev-creator/Convx)** music project by `@cosmictaserdev-creator`, re-engineered in pure Java (`API 23`, D-pad + T9 keypad optimized) for the `240x320` F50Y screen and lightweight devices.
+- **Lightning Browser & Aurora Store:** F-Droid open-source APKs ([acr.browser.lightning](https://f-droid.org/packages/acr.browser.lightning/), [com.aurora.store](https://f-droid.org/packages/com.aurora.store/)).
+- **CyanogenMod 13 (`cm-13.0`):** Base Android 6.0.1 runtime, frameworks, `Snap` camera, and `Gallery2`.
 
 ## Disclaimer
 

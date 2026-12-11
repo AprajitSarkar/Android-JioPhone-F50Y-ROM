@@ -26,9 +26,13 @@ CONVX_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
         android:label="Convx"
         android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true"
         android:allowBackup="false">
         <activity
             android:name=".ConvxActivity"
@@ -44,6 +48,7 @@ CONVX_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
         </activity>
         <service
             android:name=".ConvxService"
+            android:foregroundServiceType="mediaPlayback"
             android:exported="true">
             <intent-filter>
                 <action android:name="com.convx.music.QUERY" />
@@ -601,6 +606,8 @@ public final class ConvxInnertube {
 CONVX_SERVICE_JAVA = r"""package com.convx.music;
 
 import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
@@ -609,6 +616,7 @@ import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -1148,15 +1156,22 @@ public class ConvxService extends Service {
         Intent nxtIntent = new Intent(this, ConvxService.class).setAction(ACTION_NEXT);
         PendingIntent nxtPi = PendingIntent.getService(this, 2, nxtIntent, PendingIntent.FLAG_UPDATE_CURRENT);
 
-        Notification n = new Notification.Builder(this)
+        Notification.Builder nb = new Notification.Builder(this)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(openPi)
             .setOngoing(isPlaying || isLoading)
             .addAction(isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play, isPlaying ? "Pause" : "Play", togPi)
-            .addAction(android.R.drawable.ic_media_next, "Next", nxtPi)
-            .build();
+            .addAction(android.R.drawable.ic_media_next, "Next", nxtPi);
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null && nm.getNotificationChannel("convx_play") == null) {
+                nm.createNotificationChannel(new NotificationChannel("convx_play", "Convx Music", NotificationManager.IMPORTANCE_LOW));
+            }
+            nb.setChannelId("convx_play");
+        }
+        Notification n = nb.build();
         startForeground(101, n);
     }
 
