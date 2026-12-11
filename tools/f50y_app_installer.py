@@ -112,6 +112,7 @@ def connect_wifi_adb(adb_bin: str, ip: str | None = None) -> str:
             continue
         target = f"{cand}:5555"
         try:
+            subprocess.run([adb_bin, "disconnect", target], capture_output=True, text=True, timeout=2)
             subprocess.run([adb_bin, "connect", target], capture_output=True, text=True, timeout=3)
             if _is_f50y_serial(adb_bin, target):
                 save_f50y_wifi_info(adb_bin, target)

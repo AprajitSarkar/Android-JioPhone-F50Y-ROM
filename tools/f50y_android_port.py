@@ -12,17 +12,20 @@ Builds a genuine Android 6.0.1 (CyanogenMod 13 / CAF API 23, armeabi-v7a) port f
 """
 
 import argparse
+import base64
 import gzip
 import io
 import os
 import posixpath
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
 import time
 import zipfile
+import zlib
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -41,6 +44,25 @@ DONOR_BOOT = os.path.join(ROOT_DIR, "custom", "donors", "jalebi_unpacked", "boot
 DONOR_FILE_CONTEXTS = os.path.join(ROOT_DIR, "custom", "donors", "jalebi_unpacked", "file_contexts")
 VINPUT_BIN = os.path.join(ROOT_DIR, "custom", "f50y_vinput")
 KEYD_BIN = os.path.join(ROOT_DIR, "custom", "f50y_keyd")
+SFHOOK_BIN = os.path.join(ROOT_DIR, "custom", "f50y_sfhook.bin")
+SFHOOK_MAKE_VA = 0x45000
+SFHOOK_SWAP_VA = 0x451E4
+# Compressed binary of tools/f50y_sfhook.c (ARMv7 Thumb-2 PIC, 0 relocs) used if custom/f50y_sfhook.bin is absent
+SFHOOK_B85_ZLIB = (
+    "c-n1KZ%A8L6hH6zlDzj6jIAHCwI6Q$Q&M%^)2&c&vS?rLdv0ZUcGJy$nVCi#P~-9s-R73H`yl&JBBhXmh#&ePTG+C&4aA8pj3G$24x|KR;"
+    "Kn`}q>u#jc!hn~xiM~|?83e0o^yWZch9}&+`@M?U%ilr`rDZV{eto<(9i9=3;`Bt&eDncJhVY!Ga;03wR=k=gAYoaZO?K#ck-~hzOiT3f"
+    "w%@6fj1iHJ^G2-^Yiz#=i&0fJj_1?!tmL=9qefq1xeds9XQsYn6`_n2IZQ^Xhsv)9H|{-8PYG8E^(vJ&8j0$f03Qk`!p+aBL>A2oGER`as"
+    "oTmXMPOlTn3ft>lh0jD14e2rn&r?)d9;@->Mqxw&E<$k)-A`e=wR{wZ%q`X?xaLxN$|;+Or6Jc4hq0p5;QWZA5s@-;Jc!TjIRErr40p^Jw2"
+    "S&QU@26+mQOaHHqcn>3q;RMv7PRy12#jxkT4$#K3T*R{09G~W>!_*d&Qc}_3Ac<Mx}scL&xBc5>2=yK_%*I=2s6rY(fE>?8i-0wyFwX6k+w6"
+    ">FXth)Ad*7eH0g+r(_@ZK^#o!LBq`ptuacSHjs?w@crRXI6wj3{i%0>E+&K%rXW#f%**%=Pp8u=Uq~04s-_{LSQJ>v|?K4Q-CwQ1~;!nB+s"
+    "?85g+a@-0tNlgl?0D4vz1@=r4fEoX_!#(G?r%1g1%Y4QH7`sfMNV*Nl)W}k?)IZGgpR9f4%L||BGhr*8ub_e9OIa0&)U7D^`Z#|K-TEKn>J"
+    "nFBb`dI(0DkkSt=b}_x;&ii9$y$w>n#Bc8DyD7X8s~;){?1J*B-3d5*7gpv)ZEogMOo1JC1=HdldfpYzO4y&rDC06Lw%Tf=x@lhqFsGWD!O"
+    "Vs6x<)GDdcG3Jaj?R`=#P5yob)INo_kX8ISX4nx*pTI1q3{YX*BM!Cu7fHUCgDSkDG8TR*7mRb1H}q@vC(;5&WZsh1vj7tnUxVeBQ3dn{*p5"
+    "S8P>ozyyX@k^;V!m)18%GmL3N~PnyxC64FVXqBI<p^fLyL(IaK4{KpQh6|9!;FNcl;&9SnOE6s^23x+#_e?4@V^QQq4s4N|AuS-1i{|B;h&"
+    "CiR<ONaSF2%XF*0?e@He%3s<^@?&jTEB0Fx*=oCmnKaPH!GTLEwaz))3QLdix7CI27&C6pKfUX<8|(1Oy2vKgfvWm8pWcz-k+4!$3Y21q<G"
+    "+C}_EDAG;h{_tFIdg9m=AB>|V6dWT{{@}Fd{71|}dMZ%TMwAN|NjqD+$;9M)XbVPzp=tDE@XH<s>Oim3K{_ue=ex-~#NG<b0<*(RI4~NFF!"
+    "WSlEEt=bA>)%FfAs&(k4*>1L*XeB@lVZ62Ett`VKmR=h3C_-f8ugzG8D!HqJi0HEF9=kJq+8yh$;!}0wlJo^VMhemH9W^j09Z"
+)
 APPS_DIR = os.path.join(ROOT_DIR, "apps")
 
 OUT_BOOT = os.path.join(ROOT_DIR, "custom", "boot_android.img")
@@ -544,6 +566,7 @@ def build_build_prop(f50y_prop: str) -> bytes:
         "persist.sys.dalvik.vm.lib.2": "libart.so",
         "persist.sys.timezone": "Asia/Kolkata",
         "qcom.bluetooth.soc": "smd",
+        "net.bt.name": "F50Y",
         "persist.sys.usb.config": "adb",
         "ro.sys.usb.default.config": "adb",
         "persist.sys.root_access": "3",
@@ -703,9 +726,9 @@ if [ ! -f /data/.f50y_android_init ]; then
         settings put global auto_time_zone 1
         settings put system screen_off_timeout 120000
         settings put system end_button_behavior 0
-        settings put global bluetooth_on 0
-        settings put global ble_scan_always_enabled 0
-        pm disable com.android.bluetooth 2>/dev/null || true
+        settings put secure bluetooth_name "F50Y"
+        pm enable com.android.bluetooth 2>/dev/null || true
+        settings put global bluetooth_on 1
         settings put secure lockscreen.disabled 1
         if [ -f /data/system/locksettings.db ] && [ -x /system/xbin/sqlite3 ]; then
           /system/xbin/sqlite3 /data/system/locksettings.db "INSERT OR REPLACE INTO locksettings(name,user,value) VALUES('lockscreen.disabled',0,'1');" 2>/dev/null || true
@@ -863,6 +886,10 @@ def build_system_tar(launcher_apk: str, ime_apk: str) -> str:
         elif stat.S_ISREG(node["mode"]):
             put_file("lib/" + nm, jal.read_inode_data(node), node["mode"] & 0o7777)
 
+    # Overlay CM13 Bluetooth Bluedroid HAL (matches CM13 libbluetooth_jni.so ABI; KaiOS blob crashes SIGSEGV)
+    bt_hal = jal.resolve("/lib/hw/bluetooth.default.so", follow_symlinks=False)
+    put_file("lib/hw/bluetooth.default.so", jal.read_inode_data(bt_hal), bt_hal["mode"] & 0o7777)
+
     # Patch F50Y hwcomposer.msm8909.so so hwc_getDisplayAttributes cleanly handles attr 0 (NO_ATTRIBUTE) & attr 6
     hwc_rel = "lib/hw/hwcomposer.msm8909.so"
     if hwc_rel in staged:
@@ -874,12 +901,17 @@ def build_system_tar(launcher_apk: str, ime_apk: str) -> str:
         m, u, g, mt, k, _ = staged[hwc_rel]
         staged[hwc_rel] = (m, u, g, mt, k, bytes(hwc_buf))
 
-    # Patch CM13 libsurfaceflinger.so to output native RGB_565 (format=4, 240x320 stride 256) matching gc9305 MDP_RGB_565
+    # Patch CM13 libsurfaceflinger.so:
+    # - Primary display (disp==0) outputs native RGB_565 (format=4, 240x320) matching gc9305 MDP_RGB_565 (zero stripes)
+    # - Virtual displays (disp!=0, scrcpy/screenrecord) use RGBA_8888 (format=1) rendered on primary ctx565 via
+    #   an offscreen RGBA_8888 FBO and blitted to mEGLSurface via shared ctx8888 for OMX.qcom.video.encoder.avc
     sf_rel = "lib/libsurfaceflinger.so"
     if sf_rel in staged:
         sf_buf = bytearray(staged[sf_rel][5])
         if (
             len(sf_buf) != 247484
+            or sf_buf[0x0c1ec:0x0c1f4] != bytes.fromhex("606ea16efdf72ceb")
+            or sf_buf[0x0c2b8:0x0c2c2] != bytes.fromhex("30460a462b46fdf7deea")
             or sf_buf[0x22b18:0x22b1c] != bytes.fromhex("03290cd8")
             or sf_buf[0x22b36:0x22b38] != bytes.fromhex("0120")
             or sf_buf[0x2333e:0x23340] != bytes.fromhex("0120")
@@ -887,11 +919,37 @@ def build_system_tar(launcher_apk: str, ime_apk: str) -> str:
             or sf_buf[0x27ede:0x27ee2] != bytes.fromhex("43f2380a")
         ):
             raise ValueError("Unexpected opcodes/size in CM13 libsurfaceflinger.so")
-        sf_buf[0x22b18:0x22b1c] = bytes.fromhex("00290cd0")  # cmp r1, #0; beq #0x28b36 for disp==0
-        sf_buf[0x22b36:0x22b38] = bytes.fromhex("0420")      # HWComposer::getFormat(0) -> HAL_PIXEL_FORMAT_RGB_565 (4)
+
+        def _encode_thumb_bl(src_va: int, dst_va: int) -> bytes:
+            diff = dst_va - (src_va + 4)
+            assert -(1 << 24) <= diff < (1 << 24) and (diff & 1) == 0
+            S = (diff >> 24) & 1
+            I1 = (diff >> 23) & 1
+            I2 = (diff >> 22) & 1
+            J1 = (~(I1 ^ S)) & 1
+            J2 = (~(I2 ^ S)) & 1
+            imm10 = (diff >> 12) & 0x3FF
+            imm11 = (diff >> 1) & 0x7FF
+            return struct.pack("<HH", 0xF000 | (S << 10) | imm10, 0xD000 | (J1 << 13) | (J2 << 11) | imm11)
+
+        sf_buf[0x22b18:0x22b3a] = bytes.fromhex("002901d10420704701207047").ljust(0x22b3a - 0x22b18, b"\x00")
         sf_buf[0x2333e:0x23340] = bytes.fromhex("0420")      # HWComposer::getVisualID -> 4
         sf_buf[0x27e40:0x27e42] = bytes.fromhex("0524")      # chooseEglConfig min RGB = 5 bits
         sf_buf[0x27ede:0x27ee2] = bytes.fromhex("03e000bf")  # chooseEglConfig matches EGL_NATIVE_VISUAL_ID == format
+        sf_buf[0x0c1ec:0x0c1f4] = bytes.fromhex("2046") + _encode_thumb_bl(0x121EE, SFHOOK_SWAP_VA) + bytes.fromhex("00bf")
+        sf_buf[0x0c2b8:0x0c2c2] = bytes.fromhex("204631462a46") + _encode_thumb_bl(0x122BE, SFHOOK_MAKE_VA)
+
+        hook_bin = open(SFHOOK_BIN, "rb").read() if os.path.isfile(SFHOOK_BIN) else zlib.decompress(base64.b85decode(SFHOOK_B85_ZLIB))
+        assert len(hook_bin) <= 0x1000
+        e_phoff = 52
+        assert struct.unpack_from("<I", sf_buf, e_phoff + 5 * 32)[0] == 4
+        assert struct.unpack_from("<I", sf_buf, e_phoff + 6 * 32)[0] == 0x6474E551
+        struct.pack_into("<8I", sf_buf, e_phoff + 5 * 32, 1, 0x3D000, 0x45000, 0x45000, 0x1000, 0x1000, 5, 0x1000)
+        struct.pack_into("<8I", sf_buf, e_phoff + 6 * 32, 1, 0x3E000, 0x47000, 0x47000, 0x1000, 0x1000, 6, 0x1000)
+        sf_buf.extend(b"\x00" * (0x3D000 - len(sf_buf)))
+        sf_buf.extend(hook_bin.ljust(0x1000, b"\x00"))
+        sf_buf.extend(b"\x00" * 0x1010)  # +16B padding keeps RW p_offset+p_filesz strictly < st_size in Android 6 linker
+
         m, u, g, mt, k, _ = staged[sf_rel]
         staged[sf_rel] = (m, u, g, mt, k, bytes(sf_buf))
 

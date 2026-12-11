@@ -438,8 +438,12 @@ class F50YCastSession:
         except Exception:
             pass
 
+        try:
+            subprocess.run([adb, "-s", serial, "shell", "killall screencap 2>/dev/null || true"], capture_output=True, timeout=3)
+        except Exception:
+            pass
         cap_proc = subprocess.Popen(
-            [adb, "-s", serial, "exec-out", "while true; do screencap; done"],
+            [adb, "-s", serial, "exec-out", "echo $$ ; while screencap; do :; done"],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             creationflags=0x08000000 if os.name == "nt" else 0,
@@ -447,8 +451,12 @@ class F50YCastSession:
         self._stream_mode = "android_live"
         fps_t0 = time.time()
         fps_cnt = 0
+        remote_pid = None
         try:
             assert cap_proc.stdout is not None
+            pid_line = cap_proc.stdout.readline().decode("ascii", "ignore").strip()
+            if pid_line.isdigit():
+                remote_pid = pid_line
             while True:
                 with self._lock:
                     if not self._running:
@@ -490,6 +498,11 @@ class F50YCastSession:
                     self._error = ""
                     self._cond.notify_all()
         finally:
+            if remote_pid:
+                try:
+                    subprocess.run([adb, "-s", serial, "shell", f"kill -9 {remote_pid} 2>/dev/null; killall screencap 2>/dev/null || true"], capture_output=True, timeout=3)
+                except Exception:
+                    pass
             try:
                 cap_proc.kill()
             except Exception:

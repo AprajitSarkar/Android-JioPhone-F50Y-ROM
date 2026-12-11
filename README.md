@@ -2,7 +2,7 @@
 
 Genuine **Android 6.0.1 (`CyanogenMod 13 / armeabi-v7a`)** port, **F50Y DroidOS 1.0**, pure-Python Qualcomm **EDL 9008** (`Sahara` + `Firehose`) backup/flasher, and **Alpine Linux 3.20** toolkit for the **LYF F50Y / JioPhone F50Y** (`Qualcomm MSM8909`, `armv7l`, Linux `3.10.49`).
 
-> **Highlights:** Native `240x320` **RGB565** hardware LCD support (zero stripes), working **Wi-Fi**, **Camera (`Snap` + `Gallery2`)**, **WebView Browser (`Lightning`)**, **Aurora Store** (lightweight Play Store client for 405 MB RAM), **F50Y T9 Keypad + Dialpad + On-Screen Mouse Toggle (`f50y_keyd`)**, **Wireless ADB (`:5555`)**, and **F50Y Web Monitor & Live Cast**.
+> **Highlights:** Native `240x320` **RGB565** hardware LCD support (zero stripes), **Hardware `scrcpy` & `screenrecord` (`RGBA_8888` VirtualDisplay GPU FBO hook)**, **Bluetooth** (`CM13` Bluedroid HAL), **Wi-Fi**, **Camera (`Snap` + `Gallery2`)**, **WebView Browser (`Lightning`)**, **Aurora Store** (lightweight Play Store client for 405 MB RAM), **F50Y T9 Keypad + Dialpad + On-Screen Mouse Toggle (`f50y_keyd`)**, **Wireless ADB (`:5555`)**, and **F50Y Web Monitor & Live Cast**.
 
 ---
 
@@ -11,8 +11,10 @@ Genuine **Android 6.0.1 (`CyanogenMod 13 / armeabi-v7a`)** port, **F50Y DroidOS 
 Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`, `240x320` non-touch `gc9305` SPI LCD, T9 + D-Pad keypad):
 
 - **Kernel & Hardware BSP Preservation:** Keeps F50Y's untouched Linux `3.10.49` kernel, `dt`, `mm-qcamera-daemon`, Adreno 304 GPU drivers, RIL/Modem, Audio, and `WCNSS` Wi-Fi firmware while grafting CyanogenMod 13 (`API 23`, `armeabi-v7a`) ART, Framework, and SystemUI.
-- **Native RGB565 `SurfaceFlinger` & `hwcomposer` Fix:**
-  - Patches F50Y `hwcomposer.msm8909.so` (`hwc_getDisplayAttributes` handling `HWC_DISPLAY_NO_ATTRIBUTE` & attribute `6`) and patches CM13 `libsurfaceflinger.so` (`HWComposer::getFormat(0)` -> `HAL_PIXEL_FORMAT_RGB_565`, stride `256`, `chooseEglConfig` `5-6-5-0`) to match `gc9305` `MDP_RGB_565` cleanly without display striping.
+- **Native RGB565 LCD + VirtualDisplay `scrcpy` Fix (`tools/f50y_sfhook.c`):**
+  - Patches F50Y `hwcomposer.msm8909.so` (`hwc_getDisplayAttributes` handling `HWC_DISPLAY_NO_ATTRIBUTE` & attribute `6`) and CM13 `libsurfaceflinger.so` (`HWComposer::getFormat(0)` -> `HAL_PIXEL_FORMAT_RGB_565`, `chooseEglConfig` `5-6-5-0`) so the `gc9305` panel renders cleanly without stripes, while `HWComposer::getFormat(disp != 0)` returns `HAL_PIXEL_FORMAT_RGBA_8888`.
+  - Injects a position-independent `DisplayDevice::makeCurrent`/`swapBuffers` GPU FBO/blit hook (`tools/f50y_sfhook.c`) so VirtualDisplays (`scrcpy`, `screenrecord`) compose on the primary `ctx565` sharegroup via an `RGBA_8888` FBO and blit to `mEGLSurface` through a shared `ctx8888` context for `OMX.qcom.video.encoder.avc`. (Note: Android 6.0.1 / API 23 requires `scrcpy` <= `v3.3.4`; `scrcpy 4.1+` throws `NoClassDefFoundError` on `java.util.function.Predicate`.)
+- **Bluetooth Fix:** Overlays CM13 `/system/lib/hw/bluetooth.default.so` so `com.android.bluetooth` matches `libbluetooth_jni.so` ABI without crashing, and sets `qcom.bluetooth.soc=smd` / `net.bt.name=F50Y`.
 - **SoftKeymaster & Location Fixes:** Excludes QSEE `keystore.msm8909.so` / `gatekeeper.msm8909.so` / `keystore.qcom.so` (clean fallback to `keystore.default.so`) and omits incompatible `com.qualcomm.location` glue, plus disables mismatched `dpmd`/`ppd` loops.
 - **Smart Keypad & Mouse Cursor Daemon (`tools/f50y_keyd.c`):**
   - **Red / End / Power button (`116`):**
@@ -42,6 +44,7 @@ Measured and built directly for F50Y hardware (`405 MB` RAM, `800 MB` `/system`,
 | `tools/f50y_android_port.py` | End-to-end Android 6.0.1 (`CM13`) ROM builder (`--fetch-apps`, `--build-only`, `--pack-on-phone`, `--flash`) |
 | `tools/f50y_android_apps.py` | Compiles `F50YLauncher.apk` (+ `DialpadActivity`) and `F50YKeyIME.apk` with Android SDK/D8 |
 | `tools/f50y_keyd.c` | Native ARMv7 `evdev`/`uinput` daemon for Red End/Back, Soft keys, and `#`-hold Mouse Mode |
+| `tools/f50y_sfhook.c` | PIC Thumb-2 SurfaceFlinger hook enabling `RGBA_8888` VirtualDisplay (`scrcpy` / `screenrecord`) alongside RGB565 LCD |
 | `tools/f50y_vinput.c` | Native ARMv7 `uinput` pointer/touch/key bridge for F50Y Web Cast |
 | `tools/f50y_edl.py` | Pure-Python Sahara + Firehose EDL 9008 GPT inspector, partition dumper, and SHA-256 verified flasher |
 | `tools/f50y_boot_builder.py` | Pure-Python `boot.img` + `070701` CPIO unpack/patch/repack (`fstab`, SELinux permissive, root `adbd`) |
