@@ -9,13 +9,18 @@
  * Key behavior:
  *   - Red / End / Power key (116):
  *       * Screen OFF -> instant Wake (KEY_POWER pulse)
- *       * Short tap (<500ms) -> KEY_ENDCALL + KEY_BACK (ends active call or goes Back, never locks)
- *       * Hold 500..1000ms -> KEY_HOME
- *       * Hold 1000..1450ms -> Lock screen (KEY_POWER pulse on release)
- *       * Hold >=1450ms -> Power Menu (holds KEY_POWER down)
- *   - Soft Left (139): Short = KEY_MENU | Hold >=500ms = APP_SWITCH (Recents, 580)
- *   - Soft Right (158): Short = KEY_BACK | Hold >=500ms = DEL (Backspace, 14)
+ *       * Short tap (<420ms) -> KEY_ENDCALL + KEY_BACK (ends active call or goes Back, never locks)
+ *       * Hold 420..1350ms -> KEY_HOME
+ *       * Hold 1350..1900ms -> Lock screen (KEY_POWER pulse on release)
+ *       * Hold >=1900ms -> Power Menu (holds KEY_POWER down)
+ *   - Soft Left / Top-Left (139):
+ *       * Short tap -> Cycle Status Bar: 1st=Notification Bar, 2nd=Quick Settings Status Bar, 3rd=Close
+ *       * Hold >=450ms -> APP_SWITCH (Recents, 580)
+ *   - Soft Right / Top-Right (158): Short = KEY_BACK | Hold >=450ms = DEL (Backspace, 14)
+ *   - '*' (522): Short = '*' | Hold >=450ms = Volume Dialog Mode (Up/Down control Volume)
  *   - '#' (523): Short = '#' | Hold >=550ms = Toggle D-Pad Mouse Cursor Mode
+ *   - In Volume Mode (from Status Bar 'Volume panel' tile or '*' Hold):
+ *       * D-Pad Up / Down -> KEY_VOLUMEUP / KEY_VOLUMEDOWN
  *   - In Mouse Mode: D-Pad glides cursor @ 60Hz, OK = Left Click, '*' = Scroll Up, '#' = Scroll Down
  */
 
@@ -30,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -43,6 +49,7 @@
 static volatile int g_running = 1;
 static int g_kbd_fd = -1;
 static int g_ptr_fd = -1;
+static int g_ctl_pipe[2] = {-1, -1};
 static int g_src_fds[8];
 static int g_num_src = 0;
 
@@ -182,9 +189,106 @@ static void open_hardware_inputs(void) {
     }
 }
 
+static int cmd_contains(const char *cmd, const char *needle) {
+    FILE *fp = popen(cmd, "r");
+    if (!fp) return 0;
+    char line[512];
+    int found = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        if (strstr(line, needle)) {
+            found = 1;
+            break;
+        }
+    }
+    pclose(fp);
+    return found;
+}
+
+static void query_sysui(int *expanded, int *qs) {
+    *expanded = 0;
+    *qs = 0;
+    FILE *fp = popen("dumpsys activity service com.android.systemui 2>/dev/null", "r");
+    if (!fp) return;
+    char line[512];
+    while (fgets(line, sizeof(line), fp)) {
+        if (strstr(line, "mExpandedVisible=true")) *expanded = 1;
+        if (strstr(line, "qsExpanded: true")) *qs = 1;
+        if (*expanded && *qs) break;
+    }
+    pclose(fp);
+}
+
+static pid_t fork_child_clean(void) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (g_ctl_pipe[0] >= 0) close(g_ctl_pipe[0]);
+        for (int i = 0; i < g_num_src; i++) {
+            if (g_src_fds[i] >= 0) close(g_src_fds[i]);
+        }
+        if (g_kbd_fd >= 0) close(g_kbd_fd);
+        if (g_ptr_fd >= 0) close(g_ptr_fd);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, 0);
+            dup2(devnull, 1);
+            dup2(devnull, 2);
+            if (devnull > 2) close(devnull);
+        }
+    }
+    return pid;
+}
+
+static void notify_parent(char ch) {
+    if (g_ctl_pipe[1] >= 0) {
+        (void)write(g_ctl_pipe[1], &ch, 1);
+    }
+}
+
+static void trigger_statusbar_cycle(int prev_shade) {
+    if (fork_child_clean() != 0) return;
+
+    int has_vol = cmd_contains("dumpsys window windows 2>/dev/null", "VolumeDialog");
+    int exp = 0, qs = 0;
+    query_sysui(&exp, &qs);
+
+    if (!exp) {
+        (void)system("service call statusbar 1 >/dev/null 2>&1");
+        notify_parent('N');
+    } else if (has_vol || qs || prev_shade == 2) {
+        (void)system("service call statusbar 2 >/dev/null 2>&1");
+        notify_parent('C');
+    } else {
+        (void)system("service call statusbar 2 >/dev/null 2>&1");
+        usleep(480000);
+        (void)system("service call statusbar 12 >/dev/null 2>&1");
+        notify_parent('Q');
+    }
+    _exit(0);
+}
+
+static void trigger_vol_dialog_check(void) {
+    if (fork_child_clean() != 0) return;
+    usleep(180000);
+    if (cmd_contains("dumpsys window windows 2>/dev/null", "VolumeDialog")) {
+        notify_parent('V');
+    } else {
+        int exp = 0, qs = 0;
+        query_sysui(&exp, &qs);
+        notify_parent(qs ? 'Q' : (exp ? 'N' : 'C'));
+    }
+    _exit(0);
+}
+
 int main(void) {
     signal(SIGTERM, on_sig);
     signal(SIGINT, on_sig);
+    signal(SIGCHLD, SIG_IGN);
+    signal(SIGPIPE, SIG_IGN);
+
+    if (pipe(g_ctl_pipe) == 0) {
+        fcntl(g_ctl_pipe[0], F_SETFL, O_NONBLOCK);
+        fcntl(g_ctl_pipe[0], F_SETFD, FD_CLOEXEC);
+    }
 
     g_kbd_fd = setup_uinput_kbd();
     g_ptr_fd = setup_uinput_ptr();
@@ -196,11 +300,14 @@ int main(void) {
     }
 
     int mouse_mode = 0;
+    int shade_state = 0; /* 0=closed, 1=notif, 2=qs */
+    int vol_mode = 0;
+    uint64_t vol_until_ms = 0;
     int dir_up = 0, dir_dn = 0, dir_lt = 0, dir_rt = 0;
     int move_ticks = 0;
     uint64_t last_tick_ms = 0;
 
-    // Held-key states for Red(116), Menu(139), Back(158), Pound(523)
+    // Held-key states for Red(116), Menu(139), Back(158), Star(522), Pound(523)
     int red_down = 0, red_wake = 0, red_menu_sent = 0;
     uint64_t red_down_ms = 0;
 
@@ -210,22 +317,61 @@ int main(void) {
     int sright_down = 0, sright_long = 0;
     uint64_t sright_down_ms = 0;
 
+    int star_down = 0, star_long = 0;
+    uint64_t star_down_ms = 0;
+
     int pound_down = 0, pound_long = 0;
     uint64_t pound_down_ms = 0;
 
-    struct pollfd pfds[8];
+    struct pollfd pfds[9];
     while (g_running) {
         int any_dir = mouse_mode && (dir_up || dir_dn || dir_lt || dir_rt);
-        int any_timer = red_down || sleft_down || sright_down || pound_down;
+        int any_timer = red_down || sleft_down || sright_down || star_down || pound_down || vol_mode;
         int timeout_ms = any_dir ? 16 : (any_timer ? 40 : -1);
 
+        int nfds = 0;
         for (int i = 0; i < g_num_src; i++) {
-            pfds[i].fd = g_src_fds[i];
-            pfds[i].events = POLLIN;
-            pfds[i].revents = 0;
+            pfds[nfds].fd = g_src_fds[i];
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds++;
         }
-        int rc = poll(pfds, (nfds_t)g_num_src, timeout_ms);
+        int ctl_idx = -1;
+        if (g_ctl_pipe[0] >= 0) {
+            ctl_idx = nfds;
+            pfds[nfds].fd = g_ctl_pipe[0];
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            nfds++;
+        }
+        int rc = poll(pfds, (nfds_t)nfds, timeout_ms);
         uint64_t t = now_ms();
+
+        if (vol_mode && t >= vol_until_ms) {
+            vol_mode = 0;
+        }
+
+        if (rc > 0 && ctl_idx >= 0 && (pfds[ctl_idx].revents & POLLIN)) {
+            char msg[32];
+            ssize_t rn;
+            while ((rn = read(g_ctl_pipe[0], msg, sizeof(msg))) > 0) {
+                for (ssize_t mi = 0; mi < rn; mi++) {
+                    if (msg[mi] == 'N') {
+                        shade_state = 1;
+                    } else if (msg[mi] == 'Q') {
+                        shade_state = 2;
+                    } else if (msg[mi] == 'C') {
+                        shade_state = 0;
+                        vol_mode = 0;
+                    } else if (msg[mi] == 'V') {
+                        vol_mode = 1;
+                        vol_until_ms = t + 3600ULL;
+                    } else if (msg[mi] == 'v') {
+                        vol_mode = 0;
+                    }
+                }
+            }
+        }
 
         if (rc > 0) {
             for (int i = 0; i < g_num_src; i++) {
@@ -252,12 +398,16 @@ int main(void) {
                                 emit_key(KEY_POWER, 0);
                             } else if (!red_wake) {
                                 uint64_t dt = t - red_down_ms;
-                                if (dt < 500ULL) {
+                                vol_mode = 0;
+                                if (dt < 420ULL) {
                                     tap_key(F50Y_KEY_ENDCALL);
                                     tap_key(KEY_BACK);
-                                } else if (dt < 1000ULL) {
+                                    if (shade_state) shade_state = 0;
+                                } else if (dt < 1350ULL) {
+                                    shade_state = 0;
                                     tap_key(KEY_HOME);
                                 } else {
+                                    shade_state = 0;
                                     tap_key(KEY_POWER);
                                 }
                             }
@@ -269,7 +419,11 @@ int main(void) {
                             sleft_long = 0;
                             sleft_down_ms = t;
                         } else if (!v && sleft_down) {
-                            if (!sleft_long) tap_key(KEY_MENU);
+                            if (!sleft_long) {
+                                int next_st = (shade_state == 0) ? 1 : ((shade_state == 1) ? 2 : 0);
+                                trigger_statusbar_cycle(shade_state);
+                                shade_state = next_st;
+                            }
                             sleft_down = 0;
                         }
                     } else if (c == KEY_BACK) {
@@ -278,7 +432,11 @@ int main(void) {
                             sright_long = 0;
                             sright_down_ms = t;
                         } else if (!v && sright_down) {
-                            if (!sright_long) tap_key(KEY_BACK);
+                            if (!sright_long) {
+                                vol_mode = 0;
+                                tap_key(KEY_BACK);
+                                if (shade_state) trigger_vol_dialog_check();
+                            }
                             sright_down = 0;
                         }
                     } else if (c == KEY_NUMERIC_POUND) {
@@ -294,10 +452,28 @@ int main(void) {
                             pound_down = 0;
                         }
                     } else if (c == KEY_NUMERIC_STAR) {
-                        if (mouse_mode) {
-                            if (v) emit_rel(0, 0, 2);
-                        } else {
-                            emit_key(KEY_NUMERIC_STAR, v);
+                        if (v && !star_down) {
+                            star_down = 1;
+                            star_long = 0;
+                            star_down_ms = t;
+                        } else if (!v && star_down) {
+                            if (!star_long) {
+                                if (mouse_mode) emit_rel(0, 0, 2);
+                                else tap_key(KEY_NUMERIC_STAR);
+                            }
+                            star_down = 0;
+                        }
+                    } else if (vol_mode && (c == KEY_UP || c == KEY_DOWN || c == KEY_RIGHT || c == KEY_LEFT || c == KEY_OK)) {
+                        if (v) {
+                            if (c == KEY_UP || c == KEY_RIGHT) {
+                                tap_key(KEY_VOLUMEUP);
+                                vol_until_ms = t + 3600ULL;
+                            } else if (c == KEY_DOWN || c == KEY_LEFT) {
+                                tap_key(KEY_VOLUMEDOWN);
+                                vol_until_ms = t + 3600ULL;
+                            }
+                        } else if (c == KEY_OK) {
+                            vol_mode = 0;
                         }
                     } else if (mouse_mode && (c == KEY_UP || c == KEY_DOWN || c == KEY_LEFT || c == KEY_RIGHT)) {
                         if (c == KEY_UP) dir_up = v;
@@ -315,23 +491,36 @@ int main(void) {
                         emit_btn(BTN_LEFT, v);
                     } else {
                         emit_key(c, v);
+                        if (v && c == KEY_OK && shade_state) {
+                            trigger_vol_dialog_check();
+                        }
                     }
                 }
             }
         }
 
         // Long-press timers
-        if (red_down && !red_wake && !red_menu_sent && (t - red_down_ms) >= 1450ULL) {
+        if (red_down && !red_wake && !red_menu_sent && (t - red_down_ms) >= 1900ULL) {
             emit_key(KEY_POWER, 1);
             red_menu_sent = 1;
         }
-        if (sleft_down && !sleft_long && (t - sleft_down_ms) >= 500ULL) {
+        if (sleft_down && !sleft_long && (t - sleft_down_ms) >= 600ULL) {
+            vol_mode = 0;
+            shade_state = 0;
             tap_key(KEY_APP_SWITCH);
             sleft_long = 1;
         }
-        if (sright_down && !sright_long && (t - sright_down_ms) >= 500ULL) {
+        if (sright_down && !sright_long && (t - sright_down_ms) >= 600ULL) {
             tap_key(KEY_BACKSPACE);
             sright_long = 1;
+        }
+        if (star_down && !star_long && (t - star_down_ms) >= 450ULL) {
+            star_long = 1;
+            if (!mouse_mode) {
+                tap_key(KEY_VOLUMEUP);
+                vol_mode = 1;
+                vol_until_ms = t + 3600ULL;
+            }
         }
         if (pound_down && !pound_long && (t - pound_down_ms) >= 550ULL) {
             mouse_mode = !mouse_mode;
@@ -368,5 +557,7 @@ int main(void) {
         ioctl(g_kbd_fd, UI_DEV_DESTROY);
         close(g_kbd_fd);
     }
+    if (g_ctl_pipe[0] >= 0) close(g_ctl_pipe[0]);
+    if (g_ctl_pipe[1] >= 0) close(g_ctl_pipe[1]);
     return 0;
 }

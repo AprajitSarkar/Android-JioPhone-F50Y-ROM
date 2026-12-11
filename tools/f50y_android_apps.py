@@ -46,11 +46,12 @@ def ensure_keystore() -> str:
 LAUNCHER_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.f50y.launcher"
-    android:versionCode="2"
-    android:versionName="2.0">
+    android:versionCode="3"
+    android:versionName="3.0">
     <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="23" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <application
         android:label="F50Y Home"
         android:allowBackup="false">
@@ -99,9 +100,12 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -110,6 +114,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
+import android.widget.FrameLayout;
 import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -131,16 +136,38 @@ public class LauncherActivity extends Activity {
     }
 
     private final List<AppItem> apps = new ArrayList<>();
+    private FrameLayout rootDeck;
+    private LinearLayout homePane;
+    private LinearLayout menuPane;
     private GridView grid;
     private TextView hdrLeft;
     private TextView hdrRight;
+    private TextView homeStatusLeft;
+    private TextView homeStatusRight;
+    private TextView homeClock;
+    private TextView homeSec;
+    private TextView homeDate;
+    private TextView homeWifiInfo;
+    private final LinearLayout[] dockCards = new LinearLayout[4];
+    private final TextView[] dockLabels = new TextView[4];
     private AppAdapter adapter;
     private int selectedPos = 0;
+    private int homeDockIdx = 0;
+    private boolean inMenu = false;
+
+    private final Handler clockHandler = new Handler(Looper.getMainLooper());
+    private final Runnable clockTask = new Runnable() {
+        @Override
+        public void run() {
+            updateClockAndStatus();
+            clockHandler.postDelayed(this, 1000L);
+        }
+    };
 
     private final BroadcastReceiver tickRx = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
-            updateHeader();
+            updateClockAndStatus();
         }
     };
 
@@ -148,11 +175,181 @@ public class LauncherActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xFF0B1220);
+        rootDeck = new FrameLayout(this);
+        rootDeck.setBackgroundColor(0xFF070D19);
 
-        // Compact 24px top status/header bar for 240x320 screen
+        buildHomePane();
+        buildMenuPane();
+
+        rootDeck.addView(homePane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        rootDeck.addView(menuPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        setContentView(rootDeck);
+        loadApps();
+        showHome();
+        updateClockAndStatus();
+    }
+
+    private void buildHomePane() {
+        homePane = new LinearLayout(this);
+        homePane.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bgGrad = new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[] { 0xFF0A1628, 0xFF070E1A, 0xFF040914 }
+        );
+        homePane.setBackground(bgGrad);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setBackgroundColor(0x66132238);
+        top.setPadding(8, 4, 8, 4);
+        homeStatusLeft = new TextView(this);
+        homeStatusLeft.setTextColor(0xFF38BDF8);
+        homeStatusLeft.setTextSize(10.5f);
+        homeStatusLeft.setTypeface(Typeface.DEFAULT_BOLD);
+        homeStatusLeft.setText("F50Y Home");
+        top.addView(homeStatusLeft, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        homeStatusRight = new TextView(this);
+        homeStatusRight.setTextColor(0xFFE2E8F0);
+        homeStatusRight.setTextSize(10.5f);
+        homeStatusRight.setTypeface(Typeface.DEFAULT_BOLD);
+        top.addView(homeStatusRight);
+        homePane.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setGravity(Gravity.CENTER);
+        hero.setPadding(8, 12, 8, 8);
+
+        LinearLayout timeRow = new LinearLayout(this);
+        timeRow.setOrientation(LinearLayout.HORIZONTAL);
+        timeRow.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
+
+        homeClock = new TextView(this);
+        homeClock.setTextColor(Color.WHITE);
+        homeClock.setTextSize(38f);
+        homeClock.setTypeface(Typeface.create("sans-serif-light", Typeface.BOLD));
+        homeClock.setIncludeFontPadding(false);
+        timeRow.addView(homeClock);
+
+        homeSec = new TextView(this);
+        homeSec.setTextColor(0xFF38BDF8);
+        homeSec.setTextSize(14f);
+        homeSec.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        homeSec.setPadding(4, 0, 0, 5);
+        timeRow.addView(homeSec);
+        hero.addView(timeRow);
+
+        homeDate = new TextView(this);
+        homeDate.setTextColor(0xFF94A3B8);
+        homeDate.setTextSize(12f);
+        homeDate.setGravity(Gravity.CENTER);
+        homeDate.setPadding(0, 2, 0, 8);
+        hero.addView(homeDate);
+
+        homeWifiInfo = new TextView(this);
+        homeWifiInfo.setTextColor(0xFFCBD5E1);
+        homeWifiInfo.setTextSize(10f);
+        homeWifiInfo.setGravity(Gravity.CENTER);
+        homeWifiInfo.setPadding(10, 5, 10, 5);
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(0x441E293B);
+        pill.setCornerRadius(14f);
+        pill.setStroke(1, 0x66334155);
+        homeWifiInfo.setBackground(pill);
+        hero.addView(homeWifiInfo, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        homePane.addView(hero, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout dockRow = new LinearLayout(this);
+        dockRow.setOrientation(LinearLayout.HORIZONTAL);
+        dockRow.setPadding(6, 4, 6, 8);
+
+        final String[] icons = { "\u229e", "\u266b", "\u260e", "\u2699" };
+        final String[] names = { "Menu", "Convx", "Dial", "Setup" };
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setGravity(Gravity.CENTER);
+            card.setPadding(2, 8, 2, 8);
+            card.setClickable(true);
+            card.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    homeDockIdx = idx;
+                    renderHomeDock();
+                    activateHomeDock(idx);
+                }
+            });
+
+            TextView ic = new TextView(this);
+            ic.setText(icons[i]);
+            ic.setTextSize(18f);
+            ic.setTextColor(i == 1 ? 0xFFFA2D48 : 0xFFE2E8F0);
+            ic.setGravity(Gravity.CENTER);
+            card.addView(ic);
+
+            TextView lb = new TextView(this);
+            lb.setText(names[i]);
+            lb.setTextSize(9.5f);
+            lb.setTextColor(0xFFE2E8F0);
+            lb.setGravity(Gravity.CENTER);
+            lb.setPadding(0, 2, 0, 0);
+            card.addView(lb);
+
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            clp.setMargins(2, 0, 2, 0);
+            dockRow.addView(card, clp);
+            dockCards[i] = card;
+            dockLabels[i] = lb;
+        }
+        homePane.addView(dockRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout skBar = new LinearLayout(this);
+        skBar.setOrientation(LinearLayout.HORIZONTAL);
+        skBar.setBackgroundColor(0xFF0F172A);
+        skBar.setPadding(6, 4, 6, 4);
+
+        TextView skL = new TextView(this);
+        skL.setText("Bar");
+        skL.setTextColor(0xFF94A3B8);
+        skL.setTextSize(10f);
+        skL.setGravity(Gravity.START);
+        skBar.addView(skL, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView skC = new TextView(this);
+        skC.setText("MENU");
+        skC.setTextColor(0xFF38BDF8);
+        skC.setTextSize(10.5f);
+        skC.setTypeface(Typeface.DEFAULT_BOLD);
+        skC.setGravity(Gravity.CENTER);
+        skC.setClickable(true);
+        skC.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showMenu(); }
+        });
+        skBar.addView(skC, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView skR = new TextView(this);
+        skR.setText("Dialer");
+        skR.setTextColor(0xFF94A3B8);
+        skR.setTextSize(10f);
+        skR.setGravity(Gravity.END);
+        skR.setClickable(true);
+        skR.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openDialer(null); }
+        });
+        skBar.addView(skR, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        homePane.addView(skBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void buildMenuPane() {
+        menuPane = new LinearLayout(this);
+        menuPane.setOrientation(LinearLayout.VERTICAL);
+        menuPane.setBackgroundColor(0xFF0B1220);
+
         LinearLayout hdr = new LinearLayout(this);
         hdr.setOrientation(LinearLayout.HORIZONTAL);
         hdr.setBackgroundColor(0xFF132238);
@@ -163,15 +360,14 @@ public class LauncherActivity extends Activity {
         hdrLeft.setTextColor(0xFF38BDF8);
         hdrLeft.setTextSize(11f);
         hdrLeft.setTypeface(Typeface.DEFAULT_BOLD);
-        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        hdr.addView(hdrLeft, lp1);
+        hdr.addView(hdrLeft, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         hdrRight = new TextView(this);
         hdrRight.setTextColor(0xFFE2E8F0);
         hdrRight.setTextSize(11f);
         hdrRight.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.addView(hdrRight);
-        root.addView(hdr, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        menuPane.addView(hdr, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         grid = new GridView(this);
         grid.setNumColumns(3);
@@ -203,57 +399,145 @@ public class LauncherActivity extends Activity {
             }
         });
 
-        root.addView(grid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        menuPane.addView(grid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Bottom 18px key legend strip
         TextView foot = new TextView(this);
         foot.setBackgroundColor(0xFF0F172A);
         foot.setTextColor(0xFF94A3B8);
         foot.setTextSize(9.5f);
         foot.setGravity(Gravity.CENTER);
         foot.setPadding(2, 2, 2, 2);
-        foot.setText("OK:Open CALL:Dial 0:Set #Hold:Mouse");
-        root.addView(foot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        foot.setText("OK:Open  1-9:App  Back:Home  *H:Vol #H:Mouse");
+        menuPane.addView(foot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
 
-        setContentView(root);
+    private void renderHomeDock() {
+        for (int i = 0; i < 4; i++) {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(8f);
+            if (i == homeDockIdx) {
+                bg.setColor(i == 1 ? 0xFF4C0D19 : 0xFF0E7490);
+                bg.setStroke(2, i == 1 ? 0xFFFA2D48 : 0xFF38BDF8);
+                dockLabels[i].setTextColor(Color.WHITE);
+                dockLabels[i].setTypeface(Typeface.DEFAULT_BOLD);
+            } else {
+                bg.setColor(0xCC132238);
+                bg.setStroke(1, 0xFF334155);
+                dockLabels[i].setTextColor(0xFFCBD5E1);
+                dockLabels[i].setTypeface(Typeface.DEFAULT);
+            }
+            dockCards[i].setBackground(bg);
+        }
+    }
+
+    private void showHome() {
+        inMenu = false;
+        homePane.setVisibility(View.VISIBLE);
+        menuPane.setVisibility(View.GONE);
+        renderHomeDock();
+        homePane.requestFocus();
+    }
+
+    private void showMenu() {
+        inMenu = true;
         loadApps();
-        updateHeader();
+        homePane.setVisibility(View.GONE);
+        menuPane.setVisibility(View.VISIBLE);
         grid.requestFocus();
+        grid.setSelection(selectedPos);
+        adapter.notifyDataSetChanged();
+    }
+
+    private void activateHomeDock(int idx) {
+        if (idx == 0) {
+            showMenu();
+        } else if (idx == 1) {
+            Intent c = getPackageManager().getLaunchIntentForPackage("com.convx.music");
+            if (c != null) {
+                c.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(c);
+            } else {
+                showMenu();
+            }
+        } else if (idx == 2) {
+            openDialer(null);
+        } else if (idx == 3) {
+            try { startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception ignored) {}
+        }
+    }
+
+    private void openDialer(String digit) {
+        try {
+            Intent i = new Intent(this, DialpadActivity.class);
+            if (digit != null) i.putExtra("digit", digit);
+            startActivity(i);
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        showHome();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         loadApps();
-        updateHeader();
+        updateClockAndStatus();
         IntentFilter f = new IntentFilter();
         f.addAction(Intent.ACTION_TIME_TICK);
         f.addAction(Intent.ACTION_BATTERY_CHANGED);
         registerReceiver(tickRx, f);
-        grid.requestFocus();
+        clockHandler.removeCallbacks(clockTask);
+        clockHandler.postDelayed(clockTask, 1000L);
+        if (inMenu) {
+            grid.requestFocus();
+        } else {
+            showHome();
+        }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        clockHandler.removeCallbacks(clockTask);
         try { unregisterReceiver(tickRx); } catch (Exception ignored) {}
     }
 
-    private void updateHeader() {
-        String tm = new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
+    private void updateClockAndStatus() {
+        Date now = new Date();
+        String hm = new SimpleDateFormat("HH:mm", Locale.US).format(now);
+        String ss = new SimpleDateFormat("ss", Locale.US).format(now);
+        String dt = new SimpleDateFormat("EEE, MMM d", Locale.US).format(now);
         int bat = -1;
         try {
             BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
             if (bm != null) bat = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
         } catch (Exception ignored) {}
-        String wifi = "WiFi";
+        String wifi = "WiFi:OFF";
+        String ssid = "No Wi-Fi";
         try {
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
-            if (wm != null && wm.isWifiEnabled()) wifi = "WiFi:ON";
-            else wifi = "WiFi:OFF";
+            if (wm != null && wm.isWifiEnabled()) {
+                wifi = "WiFi:ON";
+                WifiInfo wi = wm.getConnectionInfo();
+                if (wi != null && wi.getSSID() != null && !wi.getSSID().equals("<unknown ssid>")) {
+                    ssid = wi.getSSID().replace("\"", "");
+                } else {
+                    ssid = "Wi-Fi Ready";
+                }
+            }
         } catch (Exception ignored) {}
-        hdrLeft.setText("F50Y Android 6.0");
-        hdrRight.setText((bat >= 0 ? bat + "% " : "") + wifi + " " + tm);
+        homeClock.setText(hm);
+        homeSec.setText(":" + ss);
+        homeDate.setText(dt);
+        homeWifiInfo.setText(ssid + (bat >= 0 ? "  \u2022  " + bat + "%" : ""));
+        homeStatusLeft.setText("F50Y Home");
+        homeStatusRight.setText((bat >= 0 ? bat + "% " : "") + wifi);
+        hdrLeft.setText("Apps (" + apps.size() + ")");
+        hdrRight.setText((bat >= 0 ? bat + "% " : "") + hm);
     }
 
     private void loadApps() {
@@ -297,12 +581,57 @@ public class LauncherActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (!inMenu) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                homeDockIdx = (homeDockIdx + 3) % 4;
+                renderHomeDock();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                homeDockIdx = (homeDockIdx + 1) % 4;
+                renderHomeDock();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                showMenu();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+                activateHomeDock(homeDockIdx);
+                return true;
+            }
+            if (keyCode >= KeyEvent.KEYCODE_0 && keyCode <= KeyEvent.KEYCODE_9) {
+                openDialer(String.valueOf(keyCode - KeyEvent.KEYCODE_0));
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_STAR) {
+                openDialer("*");
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_POUND) {
+                openDialer("#");
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_CALL) {
+                openDialer(null);
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_MENU) {
+                showMenu();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_HOME) {
+                return true;
+            }
+            return super.onKeyDown(keyCode, event);
+        }
+
         if (keyCode >= KeyEvent.KEYCODE_1 && keyCode <= KeyEvent.KEYCODE_9) {
             launchAt(keyCode - KeyEvent.KEYCODE_1);
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_CALL) {
-            try { startActivity(new Intent(this, DialpadActivity.class)); } catch (Exception ignored) {}
+            openDialer(null);
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_0) {
@@ -314,9 +643,7 @@ public class LauncherActivity extends Activity {
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_MENU) {
-            try { startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception ignored) {
-                try { startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception ignored2) {}
-            }
+            showHome();
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
@@ -324,6 +651,7 @@ public class LauncherActivity extends Activity {
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_HOME) {
+            showHome();
             return true;
         }
         return super.onKeyDown(keyCode, event);
@@ -471,7 +799,23 @@ public class DialpadActivity extends Activity {
 
         setContentView(root);
         root.requestFocus();
+        String initDigit = getIntent() != null ? getIntent().getStringExtra("digit") : null;
+        if (initDigit != null && !initDigit.isEmpty()) {
+            numBuf.append(initDigit);
+        }
         refreshMatches();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String d = intent != null ? intent.getStringExtra("digit") : null;
+        if (d != null && !d.isEmpty()) {
+            numBuf.setLength(0);
+            numBuf.append(d);
+            refreshMatches();
+        }
     }
 
     private void refreshMatches() {
@@ -837,7 +1181,13 @@ public class F50YKeyIME extends InputMethodService {
 """
 
 
-def compile_apk(name: str, pkg_path: str, manifest: str, java_files: dict[str, str], res_files: dict[str, str] | None = None) -> str:
+def compile_apk(
+    name: str,
+    pkg_path: str,
+    manifest: str,
+    java_files: dict[str, str],
+    res_files: dict[str, str | bytes] | None = None,
+) -> str:
     ks = ensure_keystore()
     wdir = os.path.join(BUILD_ROOT, name)
     if os.path.exists(wdir):
@@ -853,7 +1203,10 @@ def compile_apk(name: str, pkg_path: str, manifest: str, java_files: dict[str, s
         for rel, content in res_files.items():
             rp = os.path.join(res_dir, rel.replace("/", os.sep))
             os.makedirs(os.path.dirname(rp), exist_ok=True)
-            open(rp, "w", encoding="utf-8").write(content)
+            if isinstance(content, (bytes, bytearray)):
+                open(rp, "wb").write(content)
+            else:
+                open(rp, "w", encoding="utf-8").write(content)
 
     src_dir = os.path.join(wdir, "src")
     cls_dir = os.path.join(wdir, "classes")
@@ -928,6 +1281,11 @@ def compile_apk(name: str, pkg_path: str, manifest: str, java_files: dict[str, s
     return out_apk
 
 
+def build_convx() -> str:
+    import f50y_convx_app
+    return f50y_convx_app.build_convx_apk(compile_apk)
+
+
 def build_all() -> tuple[str, str]:
     l_apk = compile_apk(
         "F50YLauncher",
@@ -942,6 +1300,7 @@ def build_all() -> tuple[str, str]:
         {"F50YKeyIME.java": IME_JAVA},
         res_files={"xml/method.xml": IME_METHOD_XML},
     )
+    build_convx()
     return l_apk, i_apk
 
 

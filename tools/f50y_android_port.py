@@ -723,8 +723,9 @@ if [ ! -f /data/.f50y_android_init ]; then
         settings put global device_provisioned 1
         settings put secure user_setup_complete 1
         content insert --uri content://cmsettings/secure --bind name:s:cm_setup_wizard_completed --bind value:i:1 >/dev/null 2>&1 || true
-        content insert --uri content://cmsettings/secure --bind name:s:sysui_qs_tiles --bind value:s:wifi,bt,cell,hotspot,airplane,flashlight,dnd,rotation,location,edit >/dev/null 2>&1 || true
+        content insert --uri content://cmsettings/secure --bind name:s:sysui_qs_tiles --bind value:s:wifi,bt,cell,volume_panel,hotspot,airplane,flashlight,dnd,rotation,location,edit >/dev/null 2>&1 || true
         content insert --uri content://cmsettings/system --bind name:s:qs_quick_pulldown --bind value:i:1 >/dev/null 2>&1 || true
+        settings delete global policy_control >/dev/null 2>&1 || true
         settings put global adb_enabled 1
         settings put global stay_on_while_plugged_in 3
         settings put global wifi_sleep_policy 2
@@ -744,6 +745,7 @@ if [ ! -f /data/.f50y_android_init ]; then
         done
         pm grant com.f50y.launcher android.permission.CALL_PHONE 2>/dev/null || true
         pm grant com.f50y.launcher android.permission.READ_CONTACTS 2>/dev/null || true
+        pm grant com.convx.music android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true
         ime enable com.f50y.ime/.F50YKeyIME
         ime set com.f50y.ime/.F50YKeyIME
         touch /data/.f50y_android_init
@@ -997,6 +999,9 @@ def build_system_tar(launcher_apk: str, ime_apk: str) -> str:
         apk_p = os.path.join(APPS_DIR, f"{app_name}.apk")
         if os.path.isfile(apk_p):
             put_file(f"app/{app_name}/{app_name}.apk", open(apk_p, "rb").read(), 0o644)
+    convx_apk = os.path.join(ROOT_DIR, "custom", "android_apps_build", "ConvxMusic.apk")
+    if os.path.isfile(convx_apk):
+        put_file("app/ConvxMusic/ConvxMusic.apk", open(convx_apk, "rb").read(), 0o644)
 
     put_dir("lost+found", 0o700)
 
