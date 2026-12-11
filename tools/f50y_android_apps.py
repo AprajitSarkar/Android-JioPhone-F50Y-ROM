@@ -72,6 +72,8 @@ LAUNCHER_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
         <activity
             android:name=".DialpadActivity"
             android:label="Dialpad"
+            android:taskAffinity="com.f50y.dialpad"
+            android:launchMode="singleTop"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:exported="true">
             <intent-filter>
@@ -438,6 +440,9 @@ public class DialpadActivity extends Activity {
         numView.setSingleLine(true);
         numView.setHint("Type number...");
         numView.setHintTextColor(0xFF475569);
+        numView.setText("");
+        root.setFocusable(true);
+        root.setFocusableInTouchMode(true);
         root.addView(numView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         listView = new ListView(this);
@@ -465,6 +470,7 @@ public class DialpadActivity extends Activity {
         root.addView(foot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         setContentView(root);
+        root.requestFocus();
         refreshMatches();
     }
 
@@ -536,6 +542,7 @@ public class DialpadActivity extends Activity {
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int keyCode = event.getKeyCode();
+            android.util.Log.i("F50YDial", "key=" + keyCode + " buf=" + numBuf.toString());
             if (keyCode >= KeyEvent.KEYCODE_0 && keyCode <= KeyEvent.KEYCODE_9) {
                 appendChar((char) ('0' + (keyCode - KeyEvent.KEYCODE_0)));
                 return true;
@@ -658,6 +665,7 @@ public class F50YKeyIME extends InputMethodService {
     };
 
     private int mode = 0; // 0=abc, 1=ABC, 2=123
+    private boolean inTextEditor = false;
     private int pendingDigit = -1;
     private int pendingIdx = 0;
     private long lastTapMs = 0L;
@@ -740,12 +748,32 @@ public class F50YKeyIME extends InputMethodService {
     }
 
     @Override
+    public void onStartInput(EditorInfo info, boolean restarting) {
+        super.onStartInput(info, restarting);
+        commitPending();
+        if (info == null || info.inputType == EditorInfo.TYPE_NULL) {
+            inTextEditor = false;
+        } else {
+            inTextEditor = true;
+            int cls = info.inputType & EditorInfo.TYPE_MASK_CLASS;
+            if (cls == EditorInfo.TYPE_CLASS_NUMBER || cls == EditorInfo.TYPE_CLASS_PHONE || cls == EditorInfo.TYPE_CLASS_DATETIME) {
+                mode = 2;
+            }
+        }
+        refreshBadge();
+    }
+
+    @Override
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
+        onStartInput(info, restarting);
+    }
+
+    @Override
+    public void onFinishInput() {
+        super.onFinishInput();
         commitPending();
-        int cls = info.inputType & EditorInfo.TYPE_MASK_CLASS;
-        if (cls == EditorInfo.TYPE_CLASS_NUMBER || cls == EditorInfo.TYPE_CLASS_PHONE) mode = 2;
-        refreshBadge();
+        inTextEditor = false;
     }
 
     @Override
@@ -755,6 +783,9 @@ public class F50YKeyIME extends InputMethodService {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (!inTextEditor) {
+            return super.onKeyDown(keyCode, event);
+        }
         if (keyCode >= KeyEvent.KEYCODE_0 && keyCode <= KeyEvent.KEYCODE_9 && !event.isCtrlPressed()) {
             int digit = keyCode - KeyEvent.KEYCODE_0;
             InputConnection ic = getCurrentInputConnection();
@@ -785,15 +816,9 @@ public class F50YKeyIME extends InputMethodService {
             cycleMode();
             return true;
         }
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            InputConnection ic = getCurrentInputConnection();
-            if (ic != null) {
-                CharSequence before = ic.getTextBeforeCursor(1, 0);
-                if (pendingDigit >= 0 || (before != null && before.length() > 0)) {
-                    doBackspace();
-                    return true;
-                }
-            }
+        if (keyCode == KeyEvent.KEYCODE_BACK && pendingDigit >= 0) {
+            commitPending();
+            return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DEL) {
             InputConnection ic = getCurrentInputConnection();
