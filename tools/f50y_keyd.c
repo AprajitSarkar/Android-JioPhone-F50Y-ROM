@@ -18,8 +18,10 @@
  *       * Hold 3.0s -> Instantly triggers KEY_HOME at 3000ms (no need to release)
  *       * Hold 5.0s -> Triggers Power Menu (holds KEY_POWER from 4500ms)
  *   - Soft Left / Top-Left (139):
- *       * Short tap -> Cycle Status Bar: 1st=Notification Bar, 2nd=Quick Settings Status Bar, 3rd=Close
+ *       * Short tap -> Cycle JioPhone Panel (Quick Controls <-> Notifications <-> Close; Uninstall in Menu)
  *       * Hold >=600ms -> KEY_MENU (Options menu)
+ *   - '0' Key (11):
+ *       * Short tap -> '0' | Hold >=550ms -> Instant Flashlight / Torch ON/OFF
  *   - Soft Right / Top-Right (158):
  *       * Short tap -> KEY_BACK
  *       * Hold >=550ms -> Opens Custom D-Pad Recents Manager (com.f50y.launcher/.RecentsActivity)
@@ -30,11 +32,13 @@
  *   - In Mouse Mode: D-Pad glides cursor @ 60Hz, OK = Left Click, '*' = Scroll Up, '#' = Scroll Down
  */
 
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
@@ -42,6 +46,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -259,6 +265,45 @@ static void notify_parent(char ch) {
     }
 }
 
+static int send_panel_ipc(const char *cmd) {
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) return -1;
+    struct timeval tv;
+    tv.tv_sec = 0;
+    tv.tv_usec = 300000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(18840);
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        close(s);
+        return -1;
+    }
+    send(s, cmd, strlen(cmd), 0);
+    char rsp[32] = "";
+    ssize_t r = recv(s, rsp, sizeof(rsp) - 1, 0);
+    close(s);
+    return (r > 0) ? 0 : -1;
+}
+
+static void toggle_hardware_flashlight(void) {
+    const char *p = "/sys/class/leds/flashlight/brightness";
+    chmod(p, 0666);
+    int fd = open(p, O_RDWR);
+    if (fd < 0) return;
+    char buf[16] = "0";
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    int cur = (n > 0) ? atoi(buf) : 0;
+    const char *val = (cur > 0) ? "0\n" : "255\n";
+    lseek(fd, 0, SEEK_SET);
+    (void)write(fd, val, strlen(val));
+    close(fd);
+    (void)send_panel_ipc("TORCH_SYNC\n");
+}
+
 static void trigger_statusbar_cycle(int prev_shade) {
     if (fork_child_clean() != 0) return;
 
@@ -267,22 +312,11 @@ static void trigger_statusbar_cycle(int prev_shade) {
         _exit(0);
     }
 
-    int has_vol = cmd_contains("dumpsys window windows 2>/dev/null", "VolumeDialog");
-    int exp = 0, qs = 0;
-    query_sysui(&exp, &qs);
-
-    if (!exp) {
-        (void)system("service call statusbar 1 >/dev/null 2>&1");
-        notify_parent('N');
-    } else if (has_vol || qs || prev_shade == 2) {
-        (void)system("service call statusbar 2 >/dev/null 2>&1");
-        notify_parent('C');
-    } else {
-        (void)system("service call statusbar 2 >/dev/null 2>&1");
-        usleep(480000);
-        (void)system("service call statusbar 12 >/dev/null 2>&1");
-        notify_parent('Q');
+    if (send_panel_ipc("PANEL_CYCLE\n") == 0) {
+        _exit(0);
     }
+
+    (void)system("am start -n com.f50y.launcher/.PanelActivity >/dev/null 2>&1");
     _exit(0);
 }
 
@@ -368,7 +402,10 @@ static void trigger_recents(void) {
     _exit(0);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "--daemon") == 0) {
+        if (daemon(0, 0) != 0) return 1;
+    }
     signal(SIGTERM, on_sig);
     signal(SIGINT, on_sig);
     signal(SIGCHLD, SIG_IGN);
@@ -387,6 +424,8 @@ int main(void) {
         fcntl(g_ctl_pipe[0], F_SETFL, O_NONBLOCK);
         fcntl(g_ctl_pipe[0], F_SETFD, FD_CLOEXEC);
     }
+    chmod("/sys/class/leds/flashlight/brightness", 0666);
+    chmod("/sys/class/leds/lcd-backlight/brightness", 0666);
 
     g_kbd_fd = setup_uinput_kbd();
     g_ptr_fd = setup_uinput_ptr();
@@ -427,10 +466,13 @@ int main(void) {
     int pound_down = 0, pound_long = 0;
     uint64_t pound_down_ms = 0;
 
+    int zero_down = 0, zero_long = 0;
+    uint64_t zero_down_ms = 0;
+
     struct pollfd pfds[9];
     while (g_running) {
         int any_dir = mouse_mode && (dir_up || dir_dn || dir_lt || dir_rt);
-        int any_timer = red_down || sleft_down || sright_down || star_down || pound_down || vol_mode || kg_unlocking;
+        int any_timer = red_down || sleft_down || sright_down || star_down || pound_down || zero_down || vol_mode || kg_unlocking;
         int timeout_ms = any_dir ? 16 : (any_timer ? 40 : -1);
 
         int nfds = 0;
@@ -609,6 +651,15 @@ int main(void) {
                             }
                             star_down = 0;
                         }
+                    } else if (c == KEY_0) {
+                        if (v && !zero_down) {
+                            zero_down = 1;
+                            zero_long = 0;
+                            zero_down_ms = t;
+                        } else if (!v && zero_down) {
+                            if (!zero_long) tap_key(KEY_0);
+                            zero_down = 0;
+                        }
                     } else if (vol_mode && (c == KEY_UP || c == KEY_DOWN || c == KEY_RIGHT || c == KEY_LEFT || c == KEY_OK)) {
                         if (v) {
                             if (c == KEY_UP || c == KEY_RIGHT) {
@@ -697,6 +748,10 @@ int main(void) {
                 // Exit touch mode highlight cleanly by ensuring pointer isn't clicked
                 emit_btn(BTN_LEFT, 0);
             }
+        }
+        if (zero_down && !zero_long && (t - zero_down_ms) >= 550ULL) {
+            zero_long = 1;
+            toggle_hardware_flashlight();
         }
 
         // Smooth cursor glide in Mouse Mode

@@ -1,7 +1,14 @@
+# -*- coding: utf-8 -*-
 """
-Builds F50Y NFC Studio APK (com.f50y.nfc) powered by /system/xbin/f50y_nfcd (NXP NQ330 HAL).
-Supports RX tag reading & dumping, saving to /sdcard/F50Y_NFC/*.json, 1-click OK RF TX emulation
-of saved tags or custom NDEF text/URL/UID, and Type-2 NDEF tag writing.
+Builds F50Y Flipper NFC APK (com.f50y.nfc) powered by /system/xbin/f50y_nfcd (NXP NQ330 HAL)
+plus NfcBtService (Bluetooth SPP RFCOMM server UUID 00001101-0000-1000-8000-00805F9B34FB + LAN :18825 fallback).
+
+Features:
+  - Flipper Zero Cyber-Orange UI tuned for 240x320 keypad + D-pad
+  - Minimal clean "Scanning..." view during RX scan (no extra text until a tag is found)
+  - Full NTAG213/215/216 dumps, ISO-DEP NDEF + EMV PPSE detection, MIFARE ID, Detect Reader, Clone UID, Raw APDU
+  - Dual storage in Flipper .nfc + .json under /sdcard/F50Y_NFC/
+  - Bidirectional Bluetooth sync & remote control with Android Companion app (e.g. Poco F5)
 """
 
 import math
@@ -18,69 +25,83 @@ if ROOT not in sys.path:
 NFC_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.f50y.nfc"
-    android:versionCode="1"
-    android:versionName="1.0">
+    android:versionCode="2"
+    android:versionName="2.0">
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="22" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
 
     <application
-        android:label="NFC Studio"
+        android:label="F50Y Flipper"
         android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
             android:name=".NfcActivity"
-            android:label="NFC Studio"
+            android:label="F50Y Flipper"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustPan">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".NfcBtService"
+            android:exported="true" />
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
 """
 
+BOOT_RECEIVER_JAVA = r"""package com.f50y.nfc;
 
-NFC_ACTIVITY_JAVA = r"""package com.f50y.nfc;
-
-import android.app.Activity;
-import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
 import android.content.Context;
-import android.content.DialogInterface;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
-import android.os.Bundle;
+import android.content.Intent;
+
+public class BootReceiver extends BroadcastReceiver {
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        try {
+            context.startService(new Intent(context, NfcBtService.class));
+        } catch (Exception ignored) {}
+    }
+}
+"""
+
+NFC_BT_SERVICE_JAVA = r"""package com.f50y.nfc;
+
+import android.app.Service;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothServerSocket;
+import android.bluetooth.BluetoothSocket;
+import android.content.Context;
+import android.content.Intent;
 import android.os.Environment;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
-import android.text.TextUtils;
-import android.view.Gravity;
-import android.view.KeyEvent;
-import android.view.View;
-import android.view.ViewGroup;
-import android.view.inputmethod.InputMethodManager;
-import android.widget.AdapterView;
-import android.widget.BaseAdapter;
-import android.widget.Button;
-import android.widget.EditText;
-import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.ListView;
-import android.widget.ScrollView;
-import android.widget.TextView;
-import android.widget.Toast;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.BufferedReader;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -89,299 +110,1021 @@ import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
+
+public class NfcBtService extends Service {
+    public static final String ACTION_EVENT = "com.f50y.nfc.EVENT";
+    public static final String ACTION_BT_STATE = "com.f50y.nfc.BT_STATE";
+    public static final String ACTION_FILES_CHANGED = "com.f50y.nfc.FILES_CHANGED";
+    private static final int NFCD_PORT = 18820;
+    private static final int LAN_PORT = 18825;
+    private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
+
+    private static volatile NfcBtService instance;
+    private static volatile String lastBtPeer = "";
+    private static volatile boolean btListening = false;
+    private static volatile boolean nfcdConnected = false;
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private volatile boolean running = true;
+
+    private final Object nfcdLock = new Object();
+    private volatile Socket nfcdSock;
+    private volatile OutputStream nfcdOut;
+
+    private final Object peerLock = new Object();
+    private BluetoothServerSocket btServerSock;
+    private volatile OutputStream btClientOut;
+    private ServerSocket lanServerSock;
+    private volatile OutputStream lanClientOut;
+
+    public static NfcBtService getInstance() {
+        return instance;
+    }
+
+    public static boolean isBtConnected() {
+        return lastBtPeer != null && lastBtPeer.length() > 0;
+    }
+
+    public static String getConnectedPeerName() {
+        return lastBtPeer;
+    }
+
+    public static boolean isBtListening() {
+        return btListening;
+    }
+
+    public static boolean isNfcdConnected() {
+        return nfcdConnected;
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        instance = this;
+        running = true;
+        startNfcdLoop();
+        startBtAcceptLoop();
+        startLanAcceptLoop();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        instance = this;
+        if (intent != null && "RESTART_BT".equals(intent.getAction())) {
+            restartBtServer();
+        }
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        closePeers();
+        synchronized (nfcdLock) {
+            try { if (nfcdSock != null) nfcdSock.close(); } catch (Exception ignored) {}
+            nfcdSock = null;
+            nfcdOut = null;
+        }
+        if (instance == this) instance = null;
+        super.onDestroy();
+    }
+
+    public static File getStorageDir(Context ctx) {
+        File ext = new File(Environment.getExternalStorageDirectory(), "F50Y_NFC");
+        if ((ext.exists() || ext.mkdirs()) && ext.canWrite()) return ext;
+        File priv = new File(ctx.getFilesDir(), "F50Y_NFC");
+        if (!priv.exists()) priv.mkdirs();
+        return priv;
+    }
+
+    public static String formatFlipperNfc(JSONObject o) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Filetype: Flipper NFC device\n");
+        sb.append("Version: 4\n");
+        sb.append("# Generated by F50Y Flipper NQ330\n");
+        sb.append("Device type: ").append(o.optString("tech", "ISO14443-3A")).append("\n");
+        sb.append("UID: ").append(spacedHex(o.optString("uid", ""))).append("\n");
+        sb.append("ATQA: ").append(spacedHex(o.optString("atqa", "0400"))).append("\n");
+        sb.append("SAK: ").append(o.optString("sak", "20")).append("\n");
+        String ndefText = o.optString("ndef_text", "");
+        if (ndefText.length() > 0) sb.append("Data format version: 2\nNDEF Text: ").append(ndefText).append("\n");
+        String ndefHex = o.optString("ndef_hex", "");
+        if (ndefHex.length() > 0) sb.append("NDEF Hex: ").append(spacedHex(ndefHex)).append("\n");
+        String pages = o.optString("pages_hex", "");
+        if (pages.length() > 0) {
+            String[] pArr = pages.split(",");
+            sb.append("Pages total: ").append(pArr.length).append("\n");
+            for (int i = 0; i < pArr.length; i++) {
+                sb.append("Page ").append(i).append(": ").append(spacedHex(pArr[i])).append("\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String spacedHex(String h) {
+        String clean = h == null ? "" : h.replaceAll("[^0-9A-Fa-f]", "").toUpperCase(Locale.US);
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i + 1 < clean.length(); i += 2) {
+            if (out.length() > 0) out.append(' ');
+            out.append(clean.substring(i, i + 2));
+        }
+        return out.length() > 0 ? out.toString() : clean;
+    }
+
+    public File saveTagJson(JSONObject o) {
+        try {
+            String rawName = o.optString("name", "").trim();
+            if (rawName.length() == 0) {
+                rawName = "NFC_" + (o.optString("uid", "").length() > 0 ? o.optString("uid", "") : String.valueOf(System.currentTimeMillis()));
+            }
+            String safe = rawName.replaceAll("[^a-zA-Z0-9._-]", "_");
+            if (safe.length() == 0) safe = "tag_" + System.currentTimeMillis();
+            if (safe.endsWith(".json")) safe = safe.substring(0, safe.length() - 5);
+            String jsonName = safe + ".json";
+            String nfcName = safe + ".nfc";
+            o.put("name", rawName);
+            o.put("filename", jsonName);
+            if (!o.has("saved_at") || o.optString("saved_at", "").length() == 0) {
+                o.put("saved_at", new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(new Date()));
+            }
+            File dir = getStorageDir(this);
+            File jf = new File(dir, jsonName);
+            File nf = new File(dir, nfcName);
+            try (FileOutputStream fos = new FileOutputStream(jf)) {
+                fos.write(o.toString(2).getBytes("UTF-8"));
+            }
+            try (FileOutputStream fos = new FileOutputStream(nf)) {
+                fos.write(formatFlipperNfc(o).getBytes("UTF-8"));
+            }
+            Intent fc = new Intent(ACTION_FILES_CHANGED);
+            sendBroadcast(fc);
+            return jf;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    public JSONArray listSavedJson() {
+        JSONArray arr = new JSONArray();
+        File[] fs = getStorageDir(this).listFiles();
+        if (fs == null) return arr;
+        Arrays.sort(fs, new Comparator<File>() {
+            @Override public int compare(File a, File b) { return Long.compare(b.lastModified(), a.lastModified()); }
+        });
+        for (File f : fs) {
+            if (!f.getName().endsWith(".json")) continue;
+            try (FileInputStream fis = new FileInputStream(f)) {
+                byte[] buf = new byte[(int) Math.min(65536, f.length())];
+                int r = fis.read(buf);
+                if (r > 0) {
+                    JSONObject o = new JSONObject(new String(buf, 0, r, "UTF-8"));
+                    o.put("filename", f.getName());
+                    arr.put(o);
+                }
+            } catch (Exception ignored) {}
+        }
+        return arr;
+    }
+
+    public boolean deleteSavedFile(String filename) {
+        if (filename == null || filename.length() == 0) return false;
+        File dir = getStorageDir(this);
+        File jf = new File(dir, filename);
+        String base = filename.endsWith(".json") ? filename.substring(0, filename.length() - 5) : filename;
+        File nf = new File(dir, base + ".nfc");
+        boolean ok = jf.delete();
+        nf.delete();
+        sendBroadcast(new Intent(ACTION_FILES_CHANGED));
+        return ok;
+    }
+
+    public void pushToPhone(JSONObject tagObj) {
+        sendToRemotePeers("PUSH_FILE|" + tagObj.toString());
+    }
+
+    public void sendCommand(final String cmd) {
+        if (cmd == null) return;
+        String t = cmd.trim();
+        if ("PING".equals(t)) {
+            BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
+            String bname = ba != null && ba.getName() != null ? ba.getName() : "F50Y";
+            sendToRemotePeers("PONG|chip=NQ330|bt=" + bname);
+            return;
+        }
+        if ("LIST_FILES".equals(t)) {
+            sendToRemotePeers("FILES|" + listSavedJson().toString());
+            return;
+        }
+        if (t.startsWith("SAVE_FILE|")) {
+            try {
+                JSONObject o = new JSONObject(t.substring(10));
+                saveTagJson(o);
+                sendToRemotePeers("FILES|" + listSavedJson().toString());
+                sendToRemotePeers("INFO|Saved to JioPhone F50Y: " + o.optString("name", "tag"));
+            } catch (Exception e) {
+                sendToRemotePeers("ERR|Save failed: " + e.getMessage());
+            }
+            return;
+        }
+        if (t.startsWith("DELETE_FILE|")) {
+            deleteSavedFile(t.substring(12).trim());
+            sendToRemotePeers("FILES|" + listSavedJson().toString());
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    OutputStream out;
+                    synchronized (nfcdLock) { out = nfcdOut; }
+                    if (out == null) {
+                        ensureNfcdRunning();
+                        Thread.sleep(500);
+                        synchronized (nfcdLock) { out = nfcdOut; }
+                    }
+                    if (out != null) {
+                        out.write((cmd + "\n").getBytes("UTF-8"));
+                        out.flush();
+                    } else {
+                        dispatchEventLine("ERR|NFC hardware daemon unavailable");
+                    }
+                } catch (Exception e) {
+                    dispatchEventLine("ERR|NFC link err: " + e.getMessage());
+                }
+            }
+        }).start();
+    }
+
+    private void ensureNfcdRunning() {
+        try {
+            Runtime.getRuntime().exec(new String[]{"su", "-c", "/system/xbin/f50y_nfcd --daemon >/dev/null 2>&1"});
+        } catch (Exception ignored) {}
+    }
+
+    private void startNfcdLoop() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (running) {
+                    try {
+                        Socket s = new Socket("127.0.0.1", NFCD_PORT);
+                        synchronized (nfcdLock) {
+                            nfcdSock = s;
+                            nfcdOut = s.getOutputStream();
+                        }
+                        nfcdConnected = true;
+                        nfcdOut.write("STATUS\n".getBytes("UTF-8"));
+                        nfcdOut.flush();
+                        BufferedReader br = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
+                        String ln;
+                        while (running && (ln = br.readLine()) != null) {
+                            dispatchEventLine(ln);
+                        }
+                    } catch (Exception ignored) {
+                        nfcdConnected = false;
+                        ensureNfcdRunning();
+                        try { Thread.sleep(900); } catch (Exception ig2) {}
+                    } finally {
+                        nfcdConnected = false;
+                        synchronized (nfcdLock) {
+                            try { if (nfcdSock != null) nfcdSock.close(); } catch (Exception ignored) {}
+                            nfcdSock = null;
+                            nfcdOut = null;
+                        }
+                    }
+                }
+            }
+        }, "NfcdClient").start();
+    }
+
+    private void dispatchEventLine(String line) {
+        Intent i = new Intent(ACTION_EVENT);
+        i.putExtra("line", line);
+        sendBroadcast(i);
+        sendToRemotePeers(line);
+    }
+
+    private void sendToRemotePeers(final String line) {
+        synchronized (peerLock) {
+            if (btClientOut != null) {
+                try {
+                    btClientOut.write((line + "\n").getBytes("UTF-8"));
+                    btClientOut.flush();
+                } catch (Exception e) {
+                    btClientOut = null;
+                    lastBtPeer = "";
+                    broadcastBtState();
+                }
+            }
+            if (lanClientOut != null) {
+                try {
+                    lanClientOut.write((line + "\n").getBytes("UTF-8"));
+                    lanClientOut.flush();
+                } catch (Exception e) {
+                    lanClientOut = null;
+                }
+            }
+        }
+    }
+
+    public void restartBtServer() {
+        synchronized (peerLock) {
+            try { if (btServerSock != null) btServerSock.close(); } catch (Exception ignored) {}
+            btServerSock = null;
+        }
+    }
+
+    private void closePeers() {
+        synchronized (peerLock) {
+            try { if (btServerSock != null) btServerSock.close(); } catch (Exception ignored) {}
+            try { if (lanServerSock != null) lanServerSock.close(); } catch (Exception ignored) {}
+            btServerSock = null;
+            lanServerSock = null;
+            btClientOut = null;
+            lanClientOut = null;
+            lastBtPeer = "";
+        }
+    }
+
+    private void broadcastBtState() {
+        Intent i = new Intent(ACTION_BT_STATE);
+        i.putExtra("peer", lastBtPeer);
+        i.putExtra("listening", btListening);
+        sendBroadcast(i);
+    }
+
+    private void startBtAcceptLoop() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (running) {
+                    BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
+                    if (ba == null || !ba.isEnabled()) {
+                        btListening = false;
+                        lastBtPeer = "";
+                        broadcastBtState();
+                        try { Thread.sleep(2000); } catch (Exception ignored) {}
+                        continue;
+                    }
+                    try {
+                        String curName = ba.getName();
+                        if (curName == null || "YU4711".equals(curName) || curName.length() == 0) {
+                            ba.setName("JioPhone F50Y");
+                        }
+                    } catch (Exception ignored) {}
+
+                    BluetoothServerSocket srv = null;
+                    try {
+                        srv = ba.listenUsingRfcommWithServiceRecord("F50Y-NFC-Flipper", SPP_UUID);
+                        synchronized (peerLock) { btServerSock = srv; }
+                        btListening = true;
+                        broadcastBtState();
+
+                        BluetoothSocket cli = srv.accept();
+                        try { srv.close(); } catch (Exception ignored) {}
+                        synchronized (peerLock) { btServerSock = null; }
+
+                        BluetoothDevice dev = cli.getRemoteDevice();
+                        String pname = (dev != null && dev.getName() != null) ? dev.getName() : (dev != null ? dev.getAddress() : "Android Phone");
+                        lastBtPeer = pname;
+                        synchronized (peerLock) { btClientOut = cli.getOutputStream(); }
+                        broadcastBtState();
+
+                        sendToRemotePeers("PONG|chip=NQ330|bt=JioPhone F50Y");
+                        sendCommand("STATUS");
+                        sendToRemotePeers("FILES|" + listSavedJson().toString());
+
+                        BufferedReader br = new BufferedReader(new InputStreamReader(cli.getInputStream(), "UTF-8"));
+                        String line;
+                        while (running && (line = br.readLine()) != null) {
+                            if (line.trim().length() > 0) sendCommand(line.trim());
+                        }
+                    } catch (Exception ignored) {
+                        try { Thread.sleep(1000); } catch (Exception ig2) {}
+                    } finally {
+                        if (srv != null) {
+                            try { srv.close(); } catch (Exception ignored) {}
+                        }
+                        synchronized (peerLock) { btClientOut = null; }
+                        if (lastBtPeer.length() > 0) {
+                            lastBtPeer = "";
+                            broadcastBtState();
+                        }
+                    }
+                }
+            }
+        }, "BtSppServer").start();
+    }
+
+    private void startLanAcceptLoop() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (running) {
+                    try {
+                        ServerSocket srv = new ServerSocket(LAN_PORT);
+                        synchronized (peerLock) { lanServerSock = srv; }
+                        while (running) {
+                            Socket cli = srv.accept();
+                            synchronized (peerLock) { lanClientOut = cli.getOutputStream(); }
+                            sendToRemotePeers("PONG|chip=NQ330|bt=JioPhone F50Y");
+                            sendCommand("STATUS");
+                            sendToRemotePeers("FILES|" + listSavedJson().toString());
+                            BufferedReader br = new BufferedReader(new InputStreamReader(cli.getInputStream(), "UTF-8"));
+                            String line;
+                            while (running && (line = br.readLine()) != null) {
+                                if (line.trim().length() > 0) sendCommand(line.trim());
+                            }
+                            synchronized (peerLock) { lanClientOut = null; }
+                            try { cli.close(); } catch (Exception ignored) {}
+                        }
+                    } catch (Exception ignored) {
+                        try { Thread.sleep(1500); } catch (Exception ig2) {}
+                    }
+                }
+            }
+        }, "LanBridgeServer").start();
+    }
+}
+"""
+
+NFC_ACTIVITY_JAVA = r"""package com.f50y.nfc;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Random;
+import java.util.Set;
 
 public class NfcActivity extends Activity {
-    private static final int NFCD_PORT = 18820;
+    private static final int C_BG = 0xFF090D14;
+    private static final int C_SURFACE = 0xFF111827;
+    private static final int C_ORANGE = 0xFFFF8200;
+    private static final int C_CYAN = 0xFF22D3EE;
+    private static final int C_GREEN = 0xFF10B981;
+    private static final int C_MUTED = 0xFF94A3B8;
 
     static class TagRecord {
         String filename = "";
         String name = "";
         String uid = "";
-        String atqa = "";
+        String atqa = "0400";
         String sak = "20";
-        String tech = "Type4";
+        String ats = "";
+        String tech = "ISO-DEP";
+        String appHint = "";
         int pages = 0;
         String ndefText = "";
         String ndefHex = "";
         String pagesHex = "";
         String savedAt = "";
+
+        JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            try {
+                o.put("filename", filename);
+                o.put("name", name);
+                o.put("uid", uid);
+                o.put("atqa", atqa);
+                o.put("sak", sak);
+                o.put("ats", ats);
+                o.put("tech", tech);
+                o.put("app_hint", appHint);
+                o.put("pages", pages);
+                o.put("ndef_text", ndefText);
+                o.put("ndef_hex", ndefHex);
+                o.put("pages_hex", pagesHex);
+                o.put("saved_at", savedAt);
+            } catch (Exception ignored) {}
+            return o;
+        }
+
+        static TagRecord fromJson(JSONObject o) {
+            TagRecord tr = new TagRecord();
+            tr.filename = o.optString("filename", "");
+            tr.name = o.optString("name", "");
+            tr.uid = o.optString("uid", "");
+            tr.atqa = o.optString("atqa", "0400");
+            tr.sak = o.optString("sak", "20");
+            tr.ats = o.optString("ats", "");
+            tr.tech = o.optString("tech", "NFC");
+            tr.appHint = o.optString("app_hint", "");
+            tr.pages = o.optInt("pages", 0);
+            tr.ndefText = o.optString("ndef_text", "");
+            tr.ndefHex = o.optString("ndef_hex", "");
+            tr.pagesHex = o.optString("pages_hex", "");
+            tr.savedAt = o.optString("saved_at", "");
+            return tr;
+        }
     }
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private int curTab = 0; // 0=RX Read, 1=Saved TX, 2=Custom TX
-    private String rfMode = "IDLE"; // IDLE, RX, TX, WRITE
-    private String chipInfo = "NQ330 NFC";
+    private int curTab = 0; // 0=Read, 1=Saved, 2=Tools, 3=BT Link
+    private String rfMode = "IDLE"; // IDLE, RX, TX, WRITE, DETECT, CLONE, APDU
     private int txHits = 0;
+    private int scanDots = 0;
 
-    private TextView tabRx, tabSaved, tabCustom, statusPill, footTv;
-    private LinearLayout viewRx, viewSaved, viewCustom;
+    private TextView tabRead, tabSaved, tabTools, tabBt, statusPill, footTv;
+    private LinearLayout viewRead, viewSaved, viewTools, viewBt;
 
-    // Tab 0 (RX)
-    private Button btnScan, btnSaveLast, btnTxLast;
-    private TextView rxUidTv, rxMetaTv, rxDataTv;
+    // Tab 0 (Read - Flipper Clean)
+    private LinearLayout readIdleBox, readScanningBox, readResultWrap;
+    private TextView scanPulseTv, resTechTv, resUidTv, resMetaTv, resDataTv;
+    private Button btnScanAgain, btnSaveLast, btnTxLast, btnSendPhone;
     private TagRecord lastScanned = null;
 
     // Tab 1 (Saved)
     private ListView savedList;
     private SavedAdapter savedAdapter;
-    private final List<TagRecord> savedItems = new ArrayList<>();
+    private final List<TagRecord> savedItems = new ArrayList<TagRecord>();
     private int selSaved = 0;
     private TextView savedEmptyTv;
 
-    // Tab 2 (Custom TX / Write)
-    private EditText customTextEt, customUidEt;
-    private Button btnCustomTx, btnCustomWrite, btnCustomSave;
-    private TextView customInfoTv;
+    // Tab 2 (Tools: Custom Emulate, Write, Clone UID, Detect Reader, Raw APDU)
+    private EditText customTextEt, customUidEt, apduEt;
+    private Button btnToolTx, btnToolWrite, btnToolClone, btnToolDetect, btnToolApdu, btnToolRandUid;
+    private TextView toolOutTv;
 
-    private volatile Socket sock;
-    private volatile OutputStream sockOut;
-    private volatile boolean running = true;
+    // Tab 3 (Bluetooth Link)
+    private TextView btStatusTv, btPeersTv;
+    private Button btnBtEnable, btnBtDiscoverable, btnBtRestart;
+
+    private final Runnable scanAnimTask = new Runnable() {
+        @Override
+        public void run() {
+            if ("RX".equals(rfMode)) {
+                scanDots = (scanDots + 1) % 4;
+                String d = scanDots == 0 ? "" : (scanDots == 1 ? "." : (scanDots == 2 ? ".." : "..."));
+                if (scanPulseTv != null) scanPulseTv.setText("Scanning" + d);
+                ui.postDelayed(this, 420L);
+            }
+        }
+    };
+
+    private final BroadcastReceiver svcRx = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            String act = intent.getAction();
+            if (NfcBtService.ACTION_EVENT.equals(act)) {
+                String line = intent.getStringExtra("line");
+                if (line != null) handleDaemonLine(line);
+            } else if (NfcBtService.ACTION_BT_STATE.equals(act)) {
+                refreshBtView();
+            } else if (NfcBtService.ACTION_FILES_CHANGED.equals(act)) {
+                reloadSavedList();
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        try { startService(new Intent(this, NfcBtService.class)); } catch (Exception ignored) {}
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xFF0B0E14);
+        root.setBackgroundColor(C_BG);
 
-        // Top Bar
+        // Top Flipper header bar
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setBackgroundColor(0xFF131822);
+        top.setBackgroundColor(0xFF0F1623);
         top.setPadding(6, 4, 6, 4);
         top.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView logo = new TextView(this);
-        logo.setText("NFC Studio");
-        logo.setTextColor(Color.WHITE);
-        logo.setTextSize(12f);
-        logo.setTypeface(Typeface.DEFAULT_BOLD);
-        top.addView(logo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView brand = new TextView(this);
+        brand.setText("FLIPPER NFC");
+        brand.setTextColor(C_ORANGE);
+        brand.setTextSize(11.5f);
+        brand.setTypeface(Typeface.DEFAULT_BOLD);
+        top.addView(brand, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         statusPill = new TextView(this);
         statusPill.setText("IDLE");
-        statusPill.setTextSize(9f);
+        statusPill.setTextSize(8.5f);
         statusPill.setTypeface(Typeface.DEFAULT_BOLD);
         statusPill.setPadding(6, 2, 6, 2);
         top.addView(statusPill);
         root.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 3 Keypad Tabs
+        // 4 Tabs
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
-        tabs.setBackgroundColor(0xFF161C28);
-        tabs.setPadding(3, 2, 3, 2);
-        tabRx = makeTab("1.RX Read", 0);
-        tabSaved = makeTab("2.Saved TX", 1);
-        tabCustom = makeTab("3.Custom", 2);
-        tabs.addView(tabRx, new LinearLayout.LayoutParams(0, 22, 1f));
-        tabs.addView(tabSaved, new LinearLayout.LayoutParams(0, 22, 1f));
-        tabs.addView(tabCustom, new LinearLayout.LayoutParams(0, 22, 1f));
+        tabs.setBackgroundColor(0xFF141D2D);
+        tabs.setPadding(2, 2, 2, 2);
+        tabRead = makeTab("1.Read", 0);
+        tabSaved = makeTab("2.Saved", 1);
+        tabTools = makeTab("3.Tools", 2);
+        tabBt = makeTab("4.BT", 3);
+        tabs.addView(tabRead, new LinearLayout.LayoutParams(0, 21, 1f));
+        tabs.addView(tabSaved, new LinearLayout.LayoutParams(0, 21, 1f));
+        tabs.addView(tabTools, new LinearLayout.LayoutParams(0, 21, 1f));
+        tabs.addView(tabBt, new LinearLayout.LayoutParams(0, 21, 1f));
         root.addView(tabs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Center Frame
         FrameLayout center = new FrameLayout(this);
 
-        // --- VIEW 0: RX READ ---
-        viewRx = new LinearLayout(this);
-        viewRx.setOrientation(LinearLayout.VERTICAL);
-        viewRx.setPadding(6, 5, 6, 4);
+        // --- TAB 0: CLEAN SCANNER & TAG SHEET ---
+        viewRead = new LinearLayout(this);
+        viewRead.setOrientation(LinearLayout.VERTICAL);
+        viewRead.setPadding(8, 8, 8, 6);
 
-        LinearLayout rxBtns = new LinearLayout(this);
-        rxBtns.setOrientation(LinearLayout.HORIZONTAL);
-        btnScan = makeBtn("Start RX Scan", 0xFF0D9488, new View.OnClickListener() {
-            @Override public void onClick(View v) { toggleRxScan(); }
+        // State A: Idle launcher (NO verbose text)
+        readIdleBox = new LinearLayout(this);
+        readIdleBox.setOrientation(LinearLayout.VERTICAL);
+        readIdleBox.setGravity(Gravity.CENTER);
+        ImageView waveIv = new ImageView(this);
+        waveIv.setImageDrawable(drawFlipperBadge());
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(62, 62);
+        wlp.setMargins(0, 0, 0, 10);
+        readIdleBox.addView(waveIv, wlp);
+
+        Button btnBigScan = makeBtn("Scan NFC", C_ORANGE, new View.OnClickListener() {
+            @Override public void onClick(View v) { startScan(); }
+        });
+        readIdleBox.addView(btnBigScan, new LinearLayout.LayoutParams(132, 32));
+        viewRead.addView(readIdleBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // State B: Active Scanning (ONLY "Scanning..." text per requirement!)
+        readScanningBox = new LinearLayout(this);
+        readScanningBox.setOrientation(LinearLayout.VERTICAL);
+        readScanningBox.setGravity(Gravity.CENTER);
+        readScanningBox.setVisibility(View.GONE);
+        scanPulseTv = new TextView(this);
+        scanPulseTv.setText("Scanning...");
+        scanPulseTv.setTextColor(C_ORANGE);
+        scanPulseTv.setTextSize(17f);
+        scanPulseTv.setTypeface(Typeface.DEFAULT_BOLD);
+        scanPulseTv.setGravity(Gravity.CENTER);
+        readScanningBox.addView(scanPulseTv);
+        viewRead.addView(readScanningBox, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // State C: Tag Found Sheet (revealed ONLY once a tag is found)
+        readResultWrap = new LinearLayout(this);
+        readResultWrap.setOrientation(LinearLayout.VERTICAL);
+        readResultWrap.setVisibility(View.GONE);
+
+        ScrollView resSc = new ScrollView(this);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(7, 6, 7, 6);
+        GradientDrawable cBg = new GradientDrawable();
+        cBg.setColor(C_SURFACE);
+        cBg.setCornerRadius(7f);
+        cBg.setStroke(2, C_ORANGE);
+        card.setBackground(cBg);
+
+        resTechTv = new TextView(this);
+        resTechTv.setTextColor(C_ORANGE);
+        resTechTv.setTextSize(10f);
+        resTechTv.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(resTechTv);
+
+        resUidTv = new TextView(this);
+        resUidTv.setTextColor(Color.WHITE);
+        resUidTv.setTextSize(12f);
+        resUidTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        resUidTv.setPadding(0, 2, 0, 2);
+        card.addView(resUidTv);
+
+        resMetaTv = new TextView(this);
+        resMetaTv.setTextColor(C_CYAN);
+        resMetaTv.setTextSize(9f);
+        resMetaTv.setPadding(0, 1, 0, 4);
+        card.addView(resMetaTv);
+
+        resDataTv = new TextView(this);
+        resDataTv.setTextColor(0xFFE2E8F0);
+        resDataTv.setTextSize(9.5f);
+        resDataTv.setTypeface(Typeface.MONOSPACE);
+        card.addView(resDataTv);
+
+        resSc.addView(card);
+        readResultWrap.addView(resSc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout rowA = new LinearLayout(this);
+        rowA.setOrientation(LinearLayout.HORIZONTAL);
+        rowA.setPadding(0, 5, 0, 0);
+        btnTxLast = makeBtn("Emulate", C_ORANGE, new View.OnClickListener() {
+            @Override public void onClick(View v) { if (lastScanned != null) startTxEmulate(lastScanned); }
         });
         btnSaveLast = makeBtn("Save", 0xFF2563EB, new View.OnClickListener() {
             @Override public void onClick(View v) { promptSaveLast(); }
         });
-        btnTxLast = makeBtn("TX Now", 0xFF7C3AED, new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (lastScanned != null) startTxEmulate(lastScanned);
-                else toast("Scan a tag first");
-            }
+        btnSendPhone = makeBtn("To Phone", 0xFF0D9488, new View.OnClickListener() {
+            @Override public void onClick(View v) { sendLastToPhone(); }
         });
-        rxBtns.addView(btnScan, new LinearLayout.LayoutParams(0, 26, 1.4f));
-        LinearLayout.LayoutParams sp1 = new LinearLayout.LayoutParams(0, 26, 0.8f); sp1.setMargins(3, 0, 0, 0);
-        rxBtns.addView(btnSaveLast, sp1);
-        LinearLayout.LayoutParams sp2 = new LinearLayout.LayoutParams(0, 26, 0.9f); sp2.setMargins(3, 0, 0, 0);
-        rxBtns.addView(btnTxLast, sp2);
-        viewRx.addView(rxBtns);
+        btnScanAgain = makeBtn("Scan", 0xFF334155, new View.OnClickListener() {
+            @Override public void onClick(View v) { startScan(); }
+        });
+        rowA.addView(btnTxLast, new LinearLayout.LayoutParams(0, 24, 1f));
+        LinearLayout.LayoutParams rp1 = new LinearLayout.LayoutParams(0, 24, 0.8f); rp1.setMargins(2, 0, 0, 0);
+        rowA.addView(btnSaveLast, rp1);
+        LinearLayout.LayoutParams rp2 = new LinearLayout.LayoutParams(0, 24, 1f); rp2.setMargins(2, 0, 0, 0);
+        rowA.addView(btnSendPhone, rp2);
+        LinearLayout.LayoutParams rp3 = new LinearLayout.LayoutParams(0, 24, 0.8f); rp3.setMargins(2, 0, 0, 0);
+        rowA.addView(btnScanAgain, rp3);
+        readResultWrap.addView(rowA);
+        viewRead.addView(readResultWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        center.addView(viewRead);
 
-        ScrollView rxSc = new ScrollView(this);
-        LinearLayout rxCard = new LinearLayout(this);
-        rxCard.setOrientation(LinearLayout.VERTICAL);
-        rxCard.setPadding(7, 6, 7, 6);
-        GradientDrawable rxCardBg = new GradientDrawable();
-        rxCardBg.setColor(0xFF151B26);
-        rxCardBg.setCornerRadius(6f);
-        rxCardBg.setStroke(1, 0xFF263144);
-        rxCard.setBackground(rxCardBg);
-
-        rxUidTv = new TextView(this);
-        rxUidTv.setTextColor(0xFF2DD4BF);
-        rxUidTv.setTextSize(12f);
-        rxUidTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        rxUidTv.setText("Press Start RX Scan\nHold NFC tag on back");
-        rxCard.addView(rxUidTv);
-
-        rxMetaTv = new TextView(this);
-        rxMetaTv.setTextColor(0xFF94A3B8);
-        rxMetaTv.setTextSize(9.5f);
-        rxMetaTv.setPadding(0, 4, 0, 4);
-        rxMetaTv.setText("Hardware: NXP NQ330 (/dev/nq-nci)");
-        rxCard.addView(rxMetaTv);
-
-        rxDataTv = new TextView(this);
-        rxDataTv.setTextColor(Color.WHITE);
-        rxDataTv.setTextSize(10f);
-        rxDataTv.setText("Ready to read Type-A/B/F, NTAG, ISO-DEP & MIFARE UIDs.");
-        rxCard.addView(rxDataTv);
-        rxSc.addView(rxCard);
-        LinearLayout.LayoutParams sclp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        sclp.setMargins(0, 5, 0, 0);
-        viewRx.addView(rxSc, sclp);
-        center.addView(viewRx);
-
-        // --- VIEW 1: SAVED TX LIBRARY ---
+        // --- TAB 1: SAVED CARDS ---
         viewSaved = new LinearLayout(this);
         viewSaved.setOrientation(LinearLayout.VERTICAL);
         viewSaved.setVisibility(View.GONE);
         FrameLayout svWrap = new FrameLayout(this);
         savedList = new ListView(this);
-        savedList.setBackgroundColor(0xFF0B0E14);
-        savedList.setDivider(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{0xFF1E293B, 0xFF1E293B}));
+        savedList.setBackgroundColor(C_BG);
+        savedList.setDivider(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{0xFF1F2937, 0xFF1F2937}));
         savedList.setDividerHeight(1);
         savedList.setFocusable(true);
         savedAdapter = new SavedAdapter();
         savedList.setAdapter(savedAdapter);
         savedList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
-            @Override
-            public void onItemClick(AdapterView<?> parent, View view, int pos, long id) {
-                if (pos >= 0 && pos < savedItems.size()) {
-                    toggleOrTxSaved(savedItems.get(pos));
-                }
+            @Override public void onItemClick(AdapterView<?> p, View v, int pos, long id) {
+                if (pos >= 0 && pos < savedItems.size()) toggleOrTxSaved(savedItems.get(pos));
             }
         });
         savedList.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
                 selSaved = pos;
                 savedAdapter.notifyDataSetChanged();
             }
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
+            @Override public void onNothingSelected(AdapterView<?> p) {}
         });
         svWrap.addView(savedList);
         savedEmptyTv = new TextView(this);
-        savedEmptyTv.setTextColor(0xFF94A3B8);
+        savedEmptyTv.setTextColor(C_MUTED);
         savedEmptyTv.setTextSize(10f);
         savedEmptyTv.setGravity(Gravity.CENTER);
-        savedEmptyTv.setText("No saved NFC files yet.\nScan a tag in 1.RX or save in 3.Custom.");
+        savedEmptyTv.setText("No saved .nfc cards");
         svWrap.addView(savedEmptyTv);
         viewSaved.addView(svWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         center.addView(viewSaved);
 
-        // --- VIEW 2: CUSTOM TX / WRITE ---
-        viewCustom = new LinearLayout(this);
-        viewCustom.setOrientation(LinearLayout.VERTICAL);
-        viewCustom.setPadding(6, 5, 6, 4);
-        viewCustom.setVisibility(View.GONE);
+        // --- TAB 2: POWER TOOLS ---
+        viewTools = new LinearLayout(this);
+        viewTools.setOrientation(LinearLayout.VERTICAL);
+        viewTools.setVisibility(View.GONE);
+        ScrollView toolSc = new ScrollView(this);
+        LinearLayout tIn = new LinearLayout(this);
+        tIn.setOrientation(LinearLayout.VERTICAL);
+        tIn.setPadding(6, 5, 6, 5);
 
-        TextView l1 = new TextView(this);
-        l1.setText("Custom Text or URL (NDEF Payload):");
-        l1.setTextColor(0xFF94A3B8);
-        l1.setTextSize(9f);
-        viewCustom.addView(l1);
+        TextView tl1 = new TextView(this);
+        tl1.setText("NDEF Text / URL:");
+        tl1.setTextColor(C_MUTED);
+        tl1.setTextSize(9f);
+        tIn.addView(tl1);
 
         customTextEt = new EditText(this);
-        customTextEt.setText("Hello from F50Y!");
+        customTextEt.setText("https://github.com/AprajitSarkar");
         customTextEt.setTextColor(Color.WHITE);
-        customTextEt.setTextSize(11f);
-        customTextEt.setSingleLine(true);
+        customTextEt.setTextSize(10f);
+        customTextEt.setBackgroundColor(C_SURFACE);
         customTextEt.setPadding(6, 4, 6, 4);
-        styleInput(customTextEt);
-        LinearLayout.LayoutParams etlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 28);
-        etlp.setMargins(0, 2, 0, 4);
-        viewCustom.addView(customTextEt, etlp);
+        customTextEt.setSingleLine(true);
+        tIn.addView(customTextEt, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView l2 = new TextView(this);
-        l2.setText("Emulate UID Hex (4 or 7 bytes, optional):");
-        l2.setTextColor(0xFF94A3B8);
-        l2.setTextSize(9f);
-        viewCustom.addView(l2);
+        TextView tl2 = new TextView(this);
+        tl2.setText("UID Hex (4 or 7 bytes):");
+        tl2.setTextColor(C_MUTED);
+        tl2.setTextSize(9f);
+        tl2.setPadding(0, 4, 0, 1);
+        tIn.addView(tl2);
 
+        LinearLayout uidRow = new LinearLayout(this);
+        uidRow.setOrientation(LinearLayout.HORIZONTAL);
         customUidEt = new EditText(this);
         customUidEt.setText("04F50A01223344");
-        customUidEt.setTextColor(0xFF2DD4BF);
-        customUidEt.setTypeface(Typeface.MONOSPACE);
+        customUidEt.setTextColor(C_CYAN);
         customUidEt.setTextSize(10.5f);
-        customUidEt.setSingleLine(true);
+        customUidEt.setTypeface(Typeface.MONOSPACE);
+        customUidEt.setBackgroundColor(C_SURFACE);
         customUidEt.setPadding(6, 4, 6, 4);
-        styleInput(customUidEt);
-        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 26);
-        ulp.setMargins(0, 2, 0, 6);
-        viewCustom.addView(customUidEt, ulp);
-
-        LinearLayout cBtns = new LinearLayout(this);
-        cBtns.setOrientation(LinearLayout.HORIZONTAL);
-        btnCustomTx = makeBtn("TX Transmit", 0xFF7C3AED, new View.OnClickListener() {
-            @Override public void onClick(View v) { startCustomTx(); }
+        customUidEt.setSingleLine(true);
+        btnToolRandUid = makeBtn("Rand", 0xFF334155, new View.OnClickListener() {
+            @Override public void onClick(View v) { randomizeUid(); }
         });
-        btnCustomWrite = makeBtn("Write Tag", 0xFFD97706, new View.OnClickListener() {
+        uidRow.addView(customUidEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(44, 25); rlp.setMargins(3, 0, 0, 0);
+        uidRow.addView(btnToolRandUid, rlp);
+        tIn.addView(uidRow);
+
+        LinearLayout tr1 = new LinearLayout(this);
+        tr1.setOrientation(LinearLayout.HORIZONTAL);
+        tr1.setPadding(0, 5, 0, 0);
+        btnToolTx = makeBtn("Emulate", C_ORANGE, new View.OnClickListener() {
+            @Override public void onClick(View v) { startTxEmulate(buildCustomRecord()); }
+        });
+        btnToolWrite = makeBtn("Write T2T", 0xFF0D9488, new View.OnClickListener() {
             @Override public void onClick(View v) { startCustomWrite(); }
         });
-        btnCustomSave = makeBtn("Save", 0xFF2563EB, new View.OnClickListener() {
-            @Override public void onClick(View v) { saveCustomFile(); }
+        btnToolClone = makeBtn("Clone UID", 0xFF7C3AED, new View.OnClickListener() {
+            @Override public void onClick(View v) { startCloneUid(customUidEt.getText().toString()); }
         });
-        cBtns.addView(btnCustomTx, new LinearLayout.LayoutParams(0, 26, 1.1f));
-        LinearLayout.LayoutParams cp1 = new LinearLayout.LayoutParams(0, 26, 1f); cp1.setMargins(3, 0, 0, 0);
-        cBtns.addView(btnCustomWrite, cp1);
-        LinearLayout.LayoutParams cp2 = new LinearLayout.LayoutParams(0, 26, 0.7f); cp2.setMargins(3, 0, 0, 0);
-        cBtns.addView(btnCustomSave, cp2);
-        viewCustom.addView(cBtns);
+        tr1.addView(btnToolTx, new LinearLayout.LayoutParams(0, 24, 1f));
+        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, 24, 1f); p2.setMargins(2, 0, 0, 0);
+        tr1.addView(btnToolWrite, p2);
+        LinearLayout.LayoutParams p3 = new LinearLayout.LayoutParams(0, 24, 1f); p3.setMargins(2, 0, 0, 0);
+        tr1.addView(btnToolClone, p3);
+        tIn.addView(tr1);
 
-        customInfoTv = new TextView(this);
-        customInfoTv.setTextColor(0xFFA1A1AA);
-        customInfoTv.setTextSize(9.5f);
-        customInfoTv.setPadding(2, 6, 2, 2);
-        customInfoTv.setText("TX broadcasts ISO-DEP Type-4 NDEF + UID over RF.\nWrite burns NDEF TLV onto Type-2 NTAG/UL stickers.");
-        viewCustom.addView(customInfoTv);
-        center.addView(viewCustom);
+        TextView tl3 = new TextView(this);
+        tl3.setText("Raw APDU Hex / Sniffer:");
+        tl3.setTextColor(C_MUTED);
+        tl3.setTextSize(9f);
+        tl3.setPadding(0, 5, 0, 1);
+        tIn.addView(tl3);
+
+        LinearLayout apRow = new LinearLayout(this);
+        apRow.setOrientation(LinearLayout.HORIZONTAL);
+        apduEt = new EditText(this);
+        apduEt.setText("00A404000E325041592E5359532E444446303100");
+        apduEt.setTextColor(Color.WHITE);
+        apduEt.setTextSize(9.5f);
+        apduEt.setTypeface(Typeface.MONOSPACE);
+        apduEt.setBackgroundColor(C_SURFACE);
+        apduEt.setPadding(5, 4, 5, 4);
+        apduEt.setSingleLine(true);
+        apRow.addView(apduEt, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        tIn.addView(apRow);
+
+        LinearLayout tr2 = new LinearLayout(this);
+        tr2.setOrientation(LinearLayout.HORIZONTAL);
+        tr2.setPadding(0, 4, 0, 0);
+        btnToolApdu = makeBtn("Send APDU", 0xFF2563EB, new View.OnClickListener() {
+            @Override public void onClick(View v) { sendRawApdu(); }
+        });
+        btnToolDetect = makeBtn("Detect Reader", 0xFFDB2777, new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleDetectReader(); }
+        });
+        tr2.addView(btnToolApdu, new LinearLayout.LayoutParams(0, 24, 1f));
+        LinearLayout.LayoutParams p4 = new LinearLayout.LayoutParams(0, 24, 1.1f); p4.setMargins(3, 0, 0, 0);
+        tr2.addView(btnToolDetect, p4);
+        tIn.addView(tr2);
+
+        toolOutTv = new TextView(this);
+        toolOutTv.setTextColor(C_CYAN);
+        toolOutTv.setTextSize(9f);
+        toolOutTv.setTypeface(Typeface.MONOSPACE);
+        toolOutTv.setPadding(2, 5, 2, 2);
+        toolOutTv.setText("");
+        tIn.addView(toolOutTv);
+
+        toolSc.addView(tIn);
+        viewTools.addView(toolSc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        center.addView(viewTools);
+
+        // --- TAB 3: BLUETOOTH COMPANION LINK ---
+        viewBt = new LinearLayout(this);
+        viewBt.setOrientation(LinearLayout.VERTICAL);
+        viewBt.setVisibility(View.GONE);
+        viewBt.setPadding(7, 6, 7, 6);
+
+        btStatusTv = new TextView(this);
+        btStatusTv.setTextColor(C_ORANGE);
+        btStatusTv.setTextSize(10f);
+        btStatusTv.setTypeface(Typeface.DEFAULT_BOLD);
+        viewBt.addView(btStatusTv);
+
+        LinearLayout btBtns = new LinearLayout(this);
+        btBtns.setOrientation(LinearLayout.HORIZONTAL);
+        btBtns.setPadding(0, 6, 0, 6);
+        btnBtDiscoverable = makeBtn("Pair Phone", C_ORANGE, new View.OnClickListener() {
+            @Override public void onClick(View v) { makeBtDiscoverable(); }
+        });
+        btnBtEnable = makeBtn("BT Settings", 0xFF2563EB, new View.OnClickListener() {
+            @Override public void onClick(View v) { openBtSettings(); }
+        });
+        btnBtRestart = makeBtn("Restart Link", 0xFF0D9488, new View.OnClickListener() {
+            @Override public void onClick(View v) { restartBtService(); }
+        });
+        btBtns.addView(btnBtDiscoverable, new LinearLayout.LayoutParams(0, 25, 1f));
+        LinearLayout.LayoutParams bp1 = new LinearLayout.LayoutParams(0, 25, 1f); bp1.setMargins(3, 0, 0, 0);
+        btBtns.addView(btnBtEnable, bp1);
+        LinearLayout.LayoutParams bp2 = new LinearLayout.LayoutParams(0, 25, 1f); bp2.setMargins(3, 0, 0, 0);
+        btBtns.addView(btnBtRestart, bp2);
+        viewBt.addView(btBtns);
+
+        ScrollView btSc = new ScrollView(this);
+        btPeersTv = new TextView(this);
+        btPeersTv.setTextColor(0xFFE2E8F0);
+        btPeersTv.setTextSize(9.5f);
+        btPeersTv.setBackgroundColor(C_SURFACE);
+        btPeersTv.setPadding(7, 6, 7, 6);
+        btSc.addView(btPeersTv);
+        viewBt.addView(btSc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        center.addView(viewBt);
 
         root.addView(center, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         footTv = new TextView(this);
-        footTv.setBackgroundColor(0xFF131822);
-        footTv.setTextColor(0xFF94A3B8);
+        footTv.setBackgroundColor(0xFF0F1623);
+        footTv.setTextColor(C_MUTED);
         footTv.setTextSize(8.5f);
         footTv.setGravity(Gravity.CENTER);
-        footTv.setPadding(2, 2, 2, 2);
-        footTv.setText("1-3:Tabs  OK:Scan/TX  *:Save/Options  0:Stop");
+        footTv.setPadding(4, 3, 4, 3);
+        footTv.setText("1-4:Tab  OK:Scan  0:StopRF  *:Opt");
         root.addView(footTv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         setContentView(root);
+        switchTab(0);
         updateStatusBadge();
-        updateTabsUi();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        IntentFilter f = new IntentFilter();
+        f.addAction(NfcBtService.ACTION_EVENT);
+        f.addAction(NfcBtService.ACTION_BT_STATE);
+        f.addAction(NfcBtService.ACTION_FILES_CHANGED);
+        registerReceiver(svcRx, f);
         reloadSavedList();
-        connectDaemonLoop();
-        btnScan.requestFocus();
+        refreshBtView();
     }
 
-    private void styleInput(EditText et) {
-        GradientDrawable gd = new GradientDrawable();
-        gd.setColor(0xFF161C28);
-        gd.setCornerRadius(4f);
-        gd.setStroke(1, 0xFF334155);
-        et.setBackground(gd);
+    @Override
+    protected void onPause() {
+        super.onPause();
+        try { unregisterReceiver(svcRx); } catch (Exception ignored) {}
     }
 
-    private TextView makeTab(String t, final int idx) {
+    private Drawable drawFlipperBadge() {
+        Bitmap bmp = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(0xFF1A2234);
+        p.setStyle(Paint.Style.FILL);
+        c.drawCircle(36, 36, 33, p);
+        p.setColor(C_ORANGE);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(3f);
+        c.drawCircle(36, 36, 32, p);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        c.drawArc(new RectF(20, 20, 52, 52), -45, 90, false, p);
+        c.drawArc(new RectF(12, 12, 60, 60), -45, 90, false, p);
+        p.setStyle(Paint.Style.FILL);
+        c.drawRoundRect(new RectF(17, 25, 29, 47), 3, 3, p);
+        return new BitmapDrawable(getResources(), bmp);
+    }
+
+    private TextView makeTab(String label, final int idx) {
         TextView tv = new TextView(this);
-        tv.setText(t);
-        tv.setTextSize(9.5f);
+        tv.setText(label);
+        tv.setTextSize(9f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setGravity(Gravity.CENTER);
-        tv.setFocusable(false);
+        tv.setClickable(true);
         tv.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { switchTab(idx); }
         });
@@ -391,23 +1134,18 @@ public class NfcActivity extends Activity {
     private Button makeBtn(String txt, final int bgCol, View.OnClickListener oc) {
         final Button b = new Button(this);
         b.setText(txt);
-        b.setAllCaps(false);
+        b.setTextSize(9f);
         b.setTextColor(Color.WHITE);
-        b.setTextSize(9.5f);
         b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setPadding(3, 0, 3, 0);
-        b.setMinimumWidth(0);
-        b.setMinWidth(0);
-        b.setMinimumHeight(0);
-        b.setMinHeight(0);
+        b.setAllCaps(false);
+        b.setPadding(3, 1, 3, 1);
         b.setFocusable(true);
-        b.setOnClickListener(oc);
         final Runnable paint = new Runnable() {
             @Override public void run() {
                 GradientDrawable gd = new GradientDrawable();
-                gd.setCornerRadius(5f);
                 gd.setColor(bgCol);
-                if (b.hasFocus()) gd.setStroke(2, Color.WHITE);
+                gd.setCornerRadius(5f);
+                gd.setStroke(b.hasFocus() ? 2 : 1, b.hasFocus() ? Color.WHITE : 0x44FFFFFF);
                 b.setBackground(gd);
             }
         };
@@ -415,146 +1153,221 @@ public class NfcActivity extends Activity {
         b.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override public void onFocusChange(View v, boolean f) { paint.run(); }
         });
+        b.setOnClickListener(oc);
         return b;
-    }
-
-    private void updateTabsUi() {
-        TextView[] ts = { tabRx, tabSaved, tabCustom };
-        for (int i = 0; i < ts.length; i++) {
-            boolean act = (i == curTab);
-            GradientDrawable gd = new GradientDrawable();
-            gd.setCornerRadius(4f);
-            gd.setColor(act ? 0xFF0D9488 : 0xFF1E293B);
-            ts[i].setBackground(gd);
-            ts[i].setTextColor(act ? Color.WHITE : 0xFF94A3B8);
-            ts[i].setTypeface(act ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        }
-    }
-
-    private void updateStatusBadge() {
-        int col = 0xFF334155;
-        String label = rfMode;
-        if ("RX".equals(rfMode)) { col = 0xFF0D9488; label = "RX SCAN"; }
-        else if ("TX".equals(rfMode)) { col = 0xFF7C3AED; label = "TX RF" + (txHits > 0 ? " (" + txHits + ")" : ""); }
-        else if ("WRITE".equals(rfMode)) { col = 0xFFD97706; label = "WRITING"; }
-        GradientDrawable gd = new GradientDrawable();
-        gd.setCornerRadius(4f);
-        gd.setColor(col);
-        statusPill.setBackground(gd);
-        statusPill.setTextColor(Color.WHITE);
-        statusPill.setText(label);
-        btnScan.setText("RX".equals(rfMode) ? "Stop Scan" : "Start RX Scan");
     }
 
     private void switchTab(int idx) {
         curTab = idx;
-        updateTabsUi();
-        viewRx.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
+        viewRead.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
         viewSaved.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
-        viewCustom.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
-        try {
-            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null && idx != 2) imm.hideSoftInputFromWindow(customTextEt.getWindowToken(), 0);
-        } catch (Exception ignored) {}
-        if (idx == 0) btnScan.requestFocus();
+        viewTools.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
+        viewBt.setVisibility(idx == 3 ? View.VISIBLE : View.GONE);
+
+        TextView[] ts = { tabRead, tabSaved, tabTools, tabBt };
+        for (int i = 0; i < ts.length; i++) {
+            GradientDrawable gd = new GradientDrawable();
+            gd.setCornerRadius(4f);
+            gd.setColor(i == idx ? C_ORANGE : 0xFF1E293B);
+            ts[i].setBackground(gd);
+            ts[i].setTextColor(i == idx ? 0xFF090D14 : 0xFFCBD5E1);
+        }
+        if (idx == 0) updateReadPaneState();
         else if (idx == 1) { reloadSavedList(); savedList.requestFocus(); }
-        else btnCustomTx.requestFocus();
+        else if (idx == 2) btnToolTx.requestFocus();
+        else { refreshBtView(); btnBtDiscoverable.requestFocus(); }
     }
 
-    private File getStorageDir() {
-        File ext = new File(Environment.getExternalStorageDirectory(), "F50Y_NFC");
-        if ((ext.exists() || ext.mkdirs()) && ext.canWrite()) return ext;
-        File priv = new File(getFilesDir(), "F50Y_NFC");
-        if (!priv.exists()) priv.mkdirs();
-        return priv;
+    private void updateReadPaneState() {
+        ui.removeCallbacks(scanAnimTask);
+        if ("RX".equals(rfMode)) {
+            readIdleBox.setVisibility(View.GONE);
+            readResultWrap.setVisibility(View.GONE);
+            readScanningBox.setVisibility(View.VISIBLE);
+            scanPulseTv.setText("Scanning...");
+            footTv.setText("Back / 0: Stop");
+            ui.postDelayed(scanAnimTask, 420L);
+        } else if (lastScanned != null) {
+            readIdleBox.setVisibility(View.GONE);
+            readScanningBox.setVisibility(View.GONE);
+            readResultWrap.setVisibility(View.VISIBLE);
+            footTv.setText("OK:Emulate  *:Save  1-4:Tab  0:StopRF");
+            btnTxLast.requestFocus();
+        } else {
+            readScanningBox.setVisibility(View.GONE);
+            readResultWrap.setVisibility(View.GONE);
+            readIdleBox.setVisibility(View.VISIBLE);
+            footTv.setText("OK:Scan  1-4:Tab  0:StopRF");
+        }
+    }
+
+    private void updateStatusBadge() {
+        int bg = 0xFF1F2937;
+        String txt = "IDLE";
+        if ("RX".equals(rfMode)) { bg = C_ORANGE; txt = "SCAN"; }
+        else if ("TX".equals(rfMode)) { bg = 0xFF7C3AED; txt = txHits > 0 ? ("TX:" + txHits) : "TX ON"; }
+        else if ("WRITE".equals(rfMode)) { bg = 0xFF0D9488; txt = "WRITE"; }
+        else if ("DETECT".equals(rfMode)) { bg = 0xFFDB2777; txt = "SNIFF"; }
+        else if ("CLONE".equals(rfMode)) { bg = 0xFF2563EB; txt = "CLONE"; }
+        else if ("APDU".equals(rfMode)) { bg = 0xFF2563EB; txt = "APDU"; }
+        else if (NfcBtService.isBtConnected()) { bg = 0xFF059669; txt = "BT LINK"; }
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(bg);
+        gd.setCornerRadius(4f);
+        statusPill.setBackground(gd);
+        statusPill.setTextColor("RX".equals(rfMode) ? 0xFF090D14 : Color.WHITE);
+        statusPill.setText(txt);
+    }
+
+    private void startScan() {
+        lastScanned = null;
+        rfMode = "RX";
+        updateStatusBadge();
+        updateReadPaneState();
+        sendCmd("RX_START");
+    }
+
+    private void sendCmd(String cmd) {
+        NfcBtService svc = NfcBtService.getInstance();
+        if (svc != null) {
+            svc.sendCommand(cmd);
+        } else {
+            try { startService(new Intent(this, NfcBtService.class)); } catch (Exception ignored) {}
+        }
+    }
+
+    private void handleDaemonLine(String line) {
+        if (line.startsWith("STATE|")) {
+            String st = line.substring(6);
+            if (st.startsWith("RX_")) rfMode = "RX";
+            else if (st.startsWith("TX_")) rfMode = "TX";
+            else if (st.startsWith("WRITE_")) rfMode = "WRITE";
+            else if (st.startsWith("DETECT_")) rfMode = "DETECT";
+            else if (st.startsWith("CLONE_")) rfMode = "CLONE";
+            else if (st.startsWith("APDU_")) rfMode = "APDU";
+            else rfMode = "IDLE";
+            updateStatusBadge();
+            if (curTab == 0) updateReadPaneState();
+            if ("IDLE".equals(rfMode) && curTab == 2) toolOutTv.setText("RF Idle (0 mA)");
+        } else if (line.startsWith("TAG|")) {
+            try {
+                JSONObject o = new JSONObject(line.substring(4));
+                TagRecord tr = TagRecord.fromJson(o);
+                lastScanned = tr;
+                rfMode = "IDLE";
+                sendCmd("STOP");
+                updateStatusBadge();
+                String techHead = tr.tech + (tr.appHint.length() > 0 ? (" [" + tr.appHint + "]") : "");
+                resTechTv.setText(techHead);
+                resUidTv.setText("UID: " + spaced(tr.uid));
+                StringBuilder meta = new StringBuilder();
+                meta.append("ATQA:").append(tr.atqa).append("  SAK:").append(tr.sak);
+                if (tr.pages > 0) meta.append("  Pages:").append(tr.pages);
+                if (tr.ats.length() > 0) meta.append("\nATS:").append(tr.ats);
+                resMetaTv.setText(meta.toString());
+
+                StringBuilder data = new StringBuilder();
+                if (tr.ndefText.length() > 0) data.append("NDEF:\n").append(tr.ndefText).append("\n\n");
+                if (tr.pagesHex.length() > 0) {
+                    String[] p = tr.pagesHex.split(",");
+                    data.append("Dump (").append(p.length).append(" pages):\n");
+                    int lim = Math.min(p.length, 24);
+                    for (int k = 0; k < lim; k++) {
+                        data.append(String.format(Locale.US, "%02d: %s\n", k, p[k]));
+                    }
+                    if (p.length > lim) data.append("... +").append(p.length - lim).append(" pages");
+                } else if (tr.ndefText.length() == 0) {
+                    data.append("Protocol/UID tag captured.\nReady to Save, Emulate, or Push to Phone.");
+                }
+                resDataTv.setText(data.toString());
+                if (curTab == 0) updateReadPaneState();
+            } catch (Exception ignored) {}
+        } else if (line.startsWith("TX_HIT|")) {
+            txHits++;
+            updateStatusBadge();
+            String msg = line.substring(7);
+            toast(msg);
+            if (curTab == 2) toolOutTv.setText("TX Hit #" + txHits + ":\n" + msg);
+        } else if (line.startsWith("READER_HIT|")) {
+            String msg = line.substring(11);
+            toast(msg);
+            toolOutTv.setText(msg + "\n" + toolOutTv.getText());
+        } else if (line.startsWith("APDU_RSP|")) {
+            rfMode = "IDLE"; updateStatusBadge();
+            toolOutTv.setText("APDU RX:\n" + line.substring(9));
+        } else if (line.startsWith("WRITE_OK|") || line.startsWith("WRITE_ERR|") || line.startsWith("ERR|")) {
+            rfMode = "IDLE"; updateStatusBadge();
+            String m = line.substring(line.indexOf('|') + 1);
+            toast(m);
+            if (curTab == 0) updateReadPaneState();
+            if (curTab == 2) toolOutTv.setText(m);
+        }
+    }
+
+    private String spaced(String hex) {
+        String h = hex == null ? "" : hex;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < h.length(); i += 2) {
+            if (sb.length() > 0) sb.append(':');
+            sb.append(h.substring(i, Math.min(i + 2, h.length())));
+        }
+        return sb.toString();
     }
 
     private void reloadSavedList() {
         savedItems.clear();
-        File[] fs = getStorageDir().listFiles();
-        if (fs != null) {
-            Arrays.sort(fs, new Comparator<File>() {
-                @Override public int compare(File a, File b) { return Long.compare(b.lastModified(), a.lastModified()); }
-            });
-            for (File f : fs) {
-                if (!f.getName().endsWith(".json")) continue;
-                try (FileInputStream fis = new FileInputStream(f)) {
-                    byte[] buf = new byte[(int) Math.min(65536, f.length())];
-                    int r = fis.read(buf);
-                    if (r > 0) {
-                        JSONObject o = new JSONObject(new String(buf, 0, r, "UTF-8"));
-                        TagRecord tr = new TagRecord();
-                        tr.filename = f.getName();
-                        tr.name = o.optString("name", f.getName().replace(".json", ""));
-                        tr.uid = o.optString("uid", "");
-                        tr.atqa = o.optString("atqa", "");
-                        tr.sak = o.optString("sak", "20");
-                        tr.tech = o.optString("tech", "ISO-DEP");
-                        tr.pages = o.optInt("pages", 0);
-                        tr.ndefText = o.optString("ndef_text", "");
-                        tr.ndefHex = o.optString("ndef_hex", "");
-                        tr.pagesHex = o.optString("pages_hex", "");
-                        tr.savedAt = o.optString("saved_at", "");
-                        savedItems.add(tr);
-                    }
-                } catch (Exception ignored) {}
-            }
+        NfcBtService svc = NfcBtService.getInstance();
+        JSONArray arr = svc != null ? svc.listSavedJson() : new JSONArray();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o != null) savedItems.add(TagRecord.fromJson(o));
         }
         savedAdapter.notifyDataSetChanged();
         savedEmptyTv.setVisibility(savedItems.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
-    private void writeRecordToFile(TagRecord tr) {
-        try {
-            String safe = tr.name.replaceAll("[^a-zA-Z0-9._-]", "_");
-            if (safe.isEmpty()) safe = "tag_" + System.currentTimeMillis();
-            if (!safe.endsWith(".json")) safe += ".json";
-            tr.filename = safe;
-            JSONObject o = new JSONObject();
-            o.put("name", tr.name);
-            o.put("uid", tr.uid);
-            o.put("atqa", tr.atqa);
-            o.put("sak", tr.sak);
-            o.put("tech", tr.tech);
-            o.put("pages", tr.pages);
-            o.put("ndef_text", tr.ndefText);
-            o.put("ndef_hex", tr.ndefHex);
-            o.put("pages_hex", tr.pagesHex);
-            o.put("saved_at", new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(new Date()));
-            File f = new File(getStorageDir(), safe);
-            try (FileOutputStream fos = new FileOutputStream(f)) {
-                fos.write(o.toString(2).getBytes("UTF-8"));
-            }
-            toast("Saved: " + safe);
-            reloadSavedList();
-        } catch (Exception e) {
-            toast("Save err: " + e.getMessage());
-        }
-    }
-
     private void promptSaveLast() {
-        if (lastScanned == null) { toast("Scan a tag first"); return; }
+        if (lastScanned == null) return;
         final EditText et = new EditText(this);
-        String defName = "NFC_" + (lastScanned.uid.isEmpty() ? "tag" : lastScanned.uid);
-        et.setText(defName);
+        et.setText("NFC_" + (lastScanned.uid.length() > 0 ? lastScanned.uid : "card"));
         et.setSingleLine(true);
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-            .setTitle("Save NFC Dump")
+            .setTitle("Save .nfc Card")
             .setView(et)
-            .setPositiveButton("Save", new DialogInterface.OnClickListener() {
+            .setPositiveButton("Save Both", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int w) {
                     lastScanned.name = et.getText().toString().trim();
-                    writeRecordToFile(lastScanned);
+                    NfcBtService svc = NfcBtService.getInstance();
+                    if (svc != null) {
+                        svc.saveTagJson(lastScanned.toJson());
+                        if (NfcBtService.isBtConnected()) svc.pushToPhone(lastScanned.toJson());
+                        toast("Saved .nfc" + (NfcBtService.isBtConnected() ? " + Sent Phone" : ""));
+                        reloadSavedList();
+                    }
                 }
             })
             .setNegativeButton("Cancel", null)
             .show();
     }
 
+    private void sendLastToPhone() {
+        if (lastScanned == null) return;
+        if (!NfcBtService.isBtConnected()) {
+            toast("Connect Poco F5 in 4.BT tab first");
+            switchTab(3);
+            return;
+        }
+        NfcBtService svc = NfcBtService.getInstance();
+        if (svc != null) {
+            svc.pushToPhone(lastScanned.toJson());
+            toast("Sent " + lastScanned.uid + " to " + NfcBtService.getConnectedPeerName());
+        }
+    }
+
     private byte[] buildNdefPayload(String input) {
         try {
             String s = input == null ? "" : input.trim();
-            if (s.isEmpty()) s = "F50Y NFC";
+            if (s.length() == 0) s = "F50Y NFC";
             ByteArrayOutputStream rec = new ByteArrayOutputStream();
             if (s.startsWith("http://www.") || s.startsWith("https://www.") || s.startsWith("http://") || s.startsWith("https://")) {
                 byte code = 0x03; String rest = s;
@@ -568,24 +1381,18 @@ public class NfcActivity extends Activity {
                 rec.write(0x01);
                 if (plen < 256) rec.write(plen);
                 else { rec.write((plen>>24)&0xFF); rec.write((plen>>16)&0xFF); rec.write((plen>>8)&0xFF); rec.write(plen&0xFF); }
-                rec.write('U');
-                rec.write(code);
-                rec.write(rb);
+                rec.write('U'); rec.write(code); rec.write(rb);
             } else {
                 byte[] tb = s.getBytes("UTF-8");
-                int plen = 3 + tb.length; // 0x02, 'e', 'n', text
+                int plen = 3 + tb.length;
                 rec.write((plen < 256) ? 0xD1 : 0xC1);
                 rec.write(0x01);
                 if (plen < 256) rec.write(plen);
                 else { rec.write((plen>>24)&0xFF); rec.write((plen>>16)&0xFF); rec.write((plen>>8)&0xFF); rec.write(plen&0xFF); }
-                rec.write('T');
-                rec.write(0x02); rec.write('e'); rec.write('n');
-                rec.write(tb);
+                rec.write('T'); rec.write(0x02); rec.write('e'); rec.write('n'); rec.write(tb);
             }
             return rec.toByteArray();
-        } catch (Exception e) {
-            return new byte[0];
-        }
+        } catch (Exception e) { return new byte[0]; }
     }
 
     private String toHex(byte[] b) {
@@ -594,12 +1401,20 @@ public class NfcActivity extends Activity {
         return sb.toString();
     }
 
+    private void randomizeUid() {
+        Random rnd = new Random();
+        byte[] u = new byte[7];
+        rnd.nextBytes(u);
+        u[0] = 0x04;
+        customUidEt.setText(toHex(u));
+    }
+
     private TagRecord buildCustomRecord() {
         String txt = customTextEt.getText().toString().trim();
         String uid = customUidEt.getText().toString().replaceAll("[^0-9A-Fa-f]", "").toUpperCase(Locale.US);
         if (uid.length() != 8 && uid.length() != 14) uid = "04F50A01223344";
         TagRecord tr = new TagRecord();
-        tr.name = txt.length() > 16 ? txt.substring(0, 16) : (txt.isEmpty() ? "CustomTag" : txt);
+        tr.name = txt.length() > 16 ? txt.substring(0, 16) : (txt.length() == 0 ? "CustomTag" : txt);
         tr.uid = uid;
         tr.sak = "20";
         tr.tech = "Custom-NDEF";
@@ -608,37 +1423,38 @@ public class NfcActivity extends Activity {
         return tr;
     }
 
-    private void startCustomTx() {
-        startTxEmulate(buildCustomRecord());
-    }
-
     private void startCustomWrite() {
         TagRecord tr = buildCustomRecord();
         sendCmd("WRITE_START " + tr.ndefHex);
-        customInfoTv.setText("WRITE MODE ACTIVE: Hold blank NTAG/Ultralight sticker against back cover...");
+        toolOutTv.setText("Hold Type-2 tag to write NDEF...");
     }
 
-    private void saveCustomFile() {
-        TagRecord tr = buildCustomRecord();
-        tr.name = "Custom_" + tr.name;
-        writeRecordToFile(tr);
+    private void startCloneUid(String rawUid) {
+        String uid = rawUid == null ? "" : rawUid.replaceAll("[^0-9A-Fa-f]", "").toUpperCase(Locale.US);
+        if (uid.length() != 8 && uid.length() != 14) { toast("Need 4B (8 hex) or 7B (14 hex) UID"); return; }
+        sendCmd("CLONE_UID " + uid);
+        toolOutTv.setText("Hold Magic Gen2/Ultralight card to clone " + uid);
     }
 
-    private void toggleRxScan() {
-        if ("RX".equals(rfMode)) {
+    private void sendRawApdu() {
+        String hex = apduEt.getText().toString().replaceAll("[^0-9A-Fa-f]", "").toUpperCase(Locale.US);
+        if (hex.length() < 4) { toast("Enter valid APDU hex"); return; }
+        sendCmd("APDU_START " + hex);
+        toolOutTv.setText("Hold ISO-DEP / Type-2 card to send APDU...");
+    }
+
+    private void toggleDetectReader() {
+        if ("DETECT".equals(rfMode)) {
             sendCmd("STOP");
         } else {
-            sendCmd("RX_START");
-            rxUidTv.setText("Scanning RF field...\nHold card/tag/phone on back");
+            sendCmd("DETECT_START");
+            toolOutTv.setText("Reader Sniffer active!\nTap F50Y to any terminal...");
         }
     }
 
     private void toggleOrTxSaved(TagRecord tr) {
-        if ("TX".equals(rfMode)) {
-            sendCmd("STOP");
-        } else {
-            startTxEmulate(tr);
-        }
+        if ("TX".equals(rfMode)) sendCmd("STOP");
+        else startTxEmulate(tr);
     }
 
     private void startTxEmulate(TagRecord tr) {
@@ -646,162 +1462,114 @@ public class NfcActivity extends Activity {
         String uid = tr.uid.replaceAll("[^0-9A-Fa-f]", "");
         if (uid.length() != 8 && uid.length() != 14) uid = "04F50A01223344";
         String nhex = tr.ndefHex;
-        if (nhex == null || nhex.isEmpty()) nhex = toHex(buildNdefPayload(tr.ndefText));
-        if (nhex.isEmpty()) nhex = "00";
-        // Use ISO-DEP SAK 20 when serving NDEF Type-4 payload so phones/readers read NDEF + UID cleanly
+        if (nhex == null || nhex.length() == 0) nhex = toHex(buildNdefPayload(tr.ndefText));
+        if (nhex.length() == 0) nhex = "00";
         sendCmd("TX_START 20 " + uid + " " + nhex);
-        if (curTab == 0) {
-            rxDataTv.setText("TX ACTIVE (" + uid + ")\nPayload: " + tr.ndefText + "\nHold back cover to another phone/reader!");
-        } else if (curTab == 2) {
-            customInfoTv.setText("TX ACTIVE (" + uid + ")\nHold back cover to another NFC phone/reader!");
-        } else {
-            toast("TX Active: " + tr.name + " (" + uid + ")");
-        }
+        toast("Emulating UID " + uid);
     }
 
     private void showSavedOptions(final TagRecord tr) {
-        String[] opts = { "Transmit RF (OK)", "Write to Blank Tag", "View Details", "Delete File" };
+        String[] opts = {
+            "Emulate Card (TX)",
+            "Write NDEF to Tag",
+            "Clone UID (" + tr.uid + ")",
+            "Send to Phone (Bluetooth)",
+            "Delete"
+        };
         new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-            .setTitle(tr.name + " (" + tr.uid + ")")
+            .setTitle(tr.name)
             .setItems(opts, new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int which) {
                     if (which == 0) startTxEmulate(tr);
                     else if (which == 1) {
-                        String nhex = (tr.ndefHex == null || tr.ndefHex.isEmpty()) ? toHex(buildNdefPayload(tr.ndefText)) : tr.ndefHex;
-                        sendCmd("WRITE_START " + nhex);
-                        toast("Hold blank Type-2 tag to back...");
+                        String nh = tr.ndefHex.length() > 0 ? tr.ndefHex : toHex(buildNdefPayload(tr.ndefText));
+                        if (nh.length() > 0) { sendCmd("WRITE_START " + nh); switchTab(2); }
+                        else toast("No NDEF data to write");
                     } else if (which == 2) {
-                        new AlertDialog.Builder(NfcActivity.this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                            .setTitle(tr.name)
-                            .setMessage("UID: " + tr.uid + "\nTech: " + tr.tech + "\nATQA: " + tr.atqa + "  SAK: " + tr.sak
-                                + "\nPages: " + tr.pages + "\nData: " + tr.ndefText + "\n\nHex: " + tr.ndefHex)
-                            .setPositiveButton("TX Now", new DialogInterface.OnClickListener() {
-                                @Override public void onClick(DialogInterface dd, int ww) { startTxEmulate(tr); }
-                            })
-                            .setNegativeButton("Close", null).show();
+                        switchTab(2);
+                        startCloneUid(tr.uid);
                     } else if (which == 3) {
-                        new File(getStorageDir(), tr.filename).delete();
-                        reloadSavedList();
-                        toast("Deleted");
+                        NfcBtService svc = NfcBtService.getInstance();
+                        if (svc != null && NfcBtService.isBtConnected()) {
+                            svc.pushToPhone(tr.toJson());
+                            toast("Sent to phone!");
+                        } else {
+                            toast("Connect companion phone in 4.BT");
+                            switchTab(3);
+                        }
+                    } else if (which == 4) {
+                        NfcBtService svc = NfcBtService.getInstance();
+                        if (svc != null) { svc.deleteSavedFile(tr.filename); reloadSavedList(); }
                     }
                 }
-            }).show();
+            })
+            .show();
     }
 
-    private void sendCmd(final String cmd) {
-        new Thread(new Runnable() {
-            @Override public void run() {
-                try {
-                    OutputStream os = sockOut;
-                    if (os != null) {
-                        synchronized (NfcActivity.this) {
-                            if (sockOut != null) {
-                                sockOut.write((cmd + "\n").getBytes("UTF-8"));
-                                sockOut.flush();
-                            }
-                        }
-                    } else if (running) {
-                        ui.post(new Runnable() { @Override public void run() { if (running) toast("Starting NFC daemon..."); } });
-                    }
-                } catch (Exception e) {
-                    if (running) {
-                        ui.post(new Runnable() { @Override public void run() { if (running) toast("NFC link err: " + e.getMessage()); } });
-                    }
-                }
-            }
-        }).start();
+    private void makeBtDiscoverable() {
+        try {
+            BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
+            if (ba != null && !ba.isEnabled()) ba.enable();
+            Intent i = new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE);
+            i.putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300);
+            startActivity(i);
+        } catch (Exception e) { toast("BT pair err: " + e.getMessage()); }
     }
 
-    private void connectDaemonLoop() {
-        new Thread(new Runnable() {
-            @Override public void run() {
-                int attempts = 0;
-                while (running) {
-                    Socket s = null;
-                    try {
-                        s = new Socket("127.0.0.1", NFCD_PORT);
-                        synchronized (NfcActivity.this) {
-                            sock = s;
-                            sockOut = s.getOutputStream();
-                            sockOut.write("STATUS\n".getBytes("UTF-8"));
-                            sockOut.flush();
-                        }
-                        BufferedReader br = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
-                        String line;
-                        while (running && (line = br.readLine()) != null) {
-                            final String ln = line;
-                            ui.post(new Runnable() { @Override public void run() { handleDaemonLine(ln); } });
-                        }
-                    } catch (Exception e) {
-                        attempts++;
-                        if (attempts == 1 && running) {
-                            try {
-                                Runtime.getRuntime().exec(new String[]{"su", "-c", "/system/xbin/f50y_nfcd --daemon"});
-                            } catch (Exception ignored) {}
-                        }
-                        try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
-                    } finally {
-                        synchronized (NfcActivity.this) {
-                            sockOut = null;
-                            sock = null;
-                        }
-                        if (s != null) { try { s.close(); } catch (Exception ignored) {} }
-                    }
-                }
-            }
-        }).start();
+    private void openBtSettings() {
+        try { startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); } catch (Exception ignored) {}
     }
 
-    private void handleDaemonLine(String line) {
-        if (line.startsWith("STATE|")) {
-            String st = line.substring(6);
-            if (st.startsWith("RX_")) rfMode = "RX";
-            else if (st.startsWith("TX_")) rfMode = "TX";
-            else if (st.startsWith("WRITE_")) rfMode = "WRITE";
-            else rfMode = "IDLE";
-            updateStatusBadge();
-            if ("IDLE".equals(rfMode) && curTab == 2) customInfoTv.setText("RF Stopped (0 mA Idle)");
-        } else if (line.startsWith("STATUS|")) {
-            chipInfo = line;
-            if (lastScanned == null) rxMetaTv.setText(chipInfo);
-        } else if (line.startsWith("TAG|")) {
-            try {
-                JSONObject o = new JSONObject(line.substring(4));
-                TagRecord tr = new TagRecord();
-                tr.uid = o.optString("uid", "");
-                tr.atqa = o.optString("atqa", "");
-                tr.sak = o.optString("sak", "20");
-                tr.tech = o.optString("tech", "NFC");
-                tr.pages = o.optInt("pages", 0);
-                tr.ndefText = o.optString("ndef_text", "");
-                tr.ndefHex = o.optString("ndef_hex", "");
-                tr.pagesHex = o.optString("pages_hex", "");
-                lastScanned = tr;
-                rxUidTv.setText("UID: " + tr.uid);
-                rxMetaTv.setText(tr.tech + "  ATQA:" + tr.atqa + "  SAK:" + tr.sak + "  Pages:" + tr.pages);
-                String body = !tr.ndefText.isEmpty() ? ("Text/URL:\n" + tr.ndefText) : "(UID / Raw tag — no NDEF message)";
-                if (!tr.pagesHex.isEmpty()) body += "\n\nBlocks:\n" + tr.pagesHex;
-                rxDataTv.setText(body);
-                toast("Tag Read: " + tr.uid);
-            } catch (Exception ignored) {}
-        } else if (line.startsWith("TX_HIT|")) {
-            txHits++;
-            updateStatusBadge();
-            String msg = line.substring(7);
-            toast(msg);
-            if (curTab == 2) customInfoTv.setText("TX Hits=" + txHits + ": " + msg);
-        } else if (line.startsWith("WRITE_OK|")) {
-            rfMode = "IDLE"; updateStatusBadge();
-            String m = line.substring(9);
-            toast(m);
-            customInfoTv.setText(m);
-        } else if (line.startsWith("WRITE_ERR|") || line.startsWith("ERR|")) {
-            rfMode = "IDLE"; updateStatusBadge();
-            String m = line.substring(line.indexOf('|') + 1);
-            toast(m);
-            if (curTab == 0) rxDataTv.setText(m);
-            else if (curTab == 2) customInfoTv.setText(m);
+    private void restartBtService() {
+        BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
+        if (ba != null && !ba.isEnabled()) { try { ba.enable(); } catch (Exception ignored) {} }
+        Intent i = new Intent(this, NfcBtService.class);
+        i.setAction("RESTART_BT");
+        startService(i);
+        ui.postDelayed(new Runnable() { @Override public void run() { refreshBtView(); } }, 600L);
+        toast("Bluetooth NFC server restarted");
+    }
+
+    private void refreshBtView() {
+        if (btStatusTv == null) return;
+        BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
+        if (ba == null) {
+            btStatusTv.setText("Bluetooth unavailable");
+            btPeersTv.setText("");
+            return;
         }
+        String name = ba.getName() != null ? ba.getName() : "F50Y";
+        String addr = ba.getAddress() != null ? ba.getAddress() : "";
+        StringBuilder sb = new StringBuilder();
+        sb.append("Device: ").append(name).append("\n");
+        if (addr.length() > 0 && !"02:00:00:00:00:00".equals(addr)) sb.append("MAC: ").append(addr).append("\n");
+        sb.append("Service: SPP RFCOMM (F50Y-NFC)\n");
+        if (!ba.isEnabled()) {
+            btStatusTv.setText("BT OFF - Press 'Pair Phone' to enable");
+            btStatusTv.setTextColor(0xFFF87171);
+        } else if (NfcBtService.isBtConnected()) {
+            btStatusTv.setText("LINKED: " + NfcBtService.getConnectedPeerName());
+            btStatusTv.setTextColor(C_GREEN);
+        } else {
+            btStatusTv.setText(NfcBtService.isBtListening() ? "BT SPP Ready (Waiting for Poco F5)" : "Starting BT Server...");
+            btStatusTv.setTextColor(C_ORANGE);
+        }
+
+        sb.append("\nPaired Android Devices:\n");
+        try {
+            Set<BluetoothDevice> devs = ba.getBondedDevices();
+            if (devs == null || devs.isEmpty()) {
+                sb.append("  (None - press 'Pair Phone' and connect from Poco F5)");
+            } else {
+            if (devs != null) {
+                for (BluetoothDevice d : devs) {
+                    String dn = d.getName() != null ? d.getName() : "Unknown";
+                    sb.append("  \u2022 ").append(dn).append(" [").append(d.getAddress()).append("]\n");
+                }
+            }
+            }
+        } catch (Exception ignored) {}
+        btPeersTv.setText(sb.toString());
     }
 
     private void toast(String s) {
@@ -812,49 +1580,41 @@ public class NfcActivity extends Activity {
     public boolean dispatchKeyEvent(KeyEvent ev) {
         if (ev.getAction() == KeyEvent.ACTION_DOWN) {
             int kc = ev.getKeyCode();
-            boolean typing = (getCurrentFocus() == customTextEt || getCurrentFocus() == customUidEt);
+            View cf = getCurrentFocus();
+            boolean typing = (cf == customTextEt || cf == customUidEt || cf == apduEt);
             if (!typing) {
                 if (kc == KeyEvent.KEYCODE_1) { switchTab(0); return true; }
                 if (kc == KeyEvent.KEYCODE_2) { switchTab(1); return true; }
                 if (kc == KeyEvent.KEYCODE_3) { switchTab(2); return true; }
-                if (kc == KeyEvent.KEYCODE_0) { sendCmd("STOP"); toast("RF Stopped"); return true; }
+                if (kc == KeyEvent.KEYCODE_4) { switchTab(3); return true; }
+                if (kc == KeyEvent.KEYCODE_0) {
+                    sendCmd("STOP");
+                    rfMode = "IDLE";
+                    updateStatusBadge();
+                    updateReadPaneState();
+                    toast("RF Stopped");
+                    return true;
+                }
                 if (kc == KeyEvent.KEYCODE_STAR || kc == KeyEvent.KEYCODE_MENU) {
-                    if (curTab == 0) { promptSaveLast(); return true; }
+                    if (curTab == 0 && lastScanned != null) { promptSaveLast(); return true; }
                     if (curTab == 1 && selSaved >= 0 && selSaved < savedItems.size()) {
                         showSavedOptions(savedItems.get(selSaved));
                         return true;
                     }
-                    if (curTab == 2) { saveCustomFile(); return true; }
+                }
+                if (curTab == 0 && (kc == KeyEvent.KEYCODE_DPAD_CENTER || kc == KeyEvent.KEYCODE_ENTER)) {
+                    if ("IDLE".equals(rfMode) && lastScanned == null) { startScan(); return true; }
                 }
             }
             if (kc == KeyEvent.KEYCODE_BACK && !"IDLE".equals(rfMode)) {
                 sendCmd("STOP");
-                toast("Stopped RF (" + rfMode + ")");
+                rfMode = "IDLE";
+                updateStatusBadge();
+                if (curTab == 0) updateReadPaneState();
                 return true;
             }
         }
         return super.dispatchKeyEvent(ev);
-    }
-
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        running = false;
-        new Thread(new Runnable() {
-            @Override public void run() {
-                synchronized (NfcActivity.this) {
-                    try {
-                        if (sockOut != null) {
-                            sockOut.write("STOP\n".getBytes("UTF-8"));
-                            sockOut.flush();
-                        }
-                    } catch (Exception ignored) {}
-                    sockOut = null;
-                    try { if (sock != null) sock.close(); } catch (Exception ignored) {}
-                    sock = null;
-                }
-            }
-        }).start();
     }
 
     class SavedAdapter extends BaseAdapter {
@@ -870,7 +1630,7 @@ public class NfcActivity extends Activity {
                 row.setOrientation(LinearLayout.VERTICAL);
                 row.setPadding(6, 5, 6, 5);
                 t1 = new TextView(NfcActivity.this);
-                t1.setTextSize(10.5f);
+                t1.setTextSize(10f);
                 t1.setTypeface(Typeface.DEFAULT_BOLD);
                 t1.setMaxLines(1);
                 t1.setEllipsize(TextUtils.TruncateAt.END);
@@ -888,13 +1648,13 @@ public class NfcActivity extends Activity {
             TagRecord tr = savedItems.get(p);
             boolean sel = (p == selSaved) && savedList.hasFocus();
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(sel ? 0xFF1E1B4B : 0xFF0F172A);
-            if (sel) bg.setStroke(2, 0xFF7C3AED);
+            bg.setColor(sel ? 0xFF281808 : C_SURFACE);
+            if (sel) bg.setStroke(2, C_ORANGE);
             row.setBackground(bg);
             t1.setTextColor(Color.WHITE);
-            t2.setTextColor(sel ? 0xFF2DD4BF : 0xFF94A3B8);
+            t2.setTextColor(sel ? C_ORANGE : C_MUTED);
             t1.setText(tr.name + "  [" + tr.uid + "]");
-            t2.setText(tr.tech + " | " + (tr.ndefText.isEmpty() ? "(UID only)" : tr.ndefText));
+            t2.setText(tr.tech + (tr.ndefText.length() > 0 ? (" | " + tr.ndefText) : (" | SAK:" + tr.sak)));
             return row;
         }
     }
@@ -930,7 +1690,7 @@ def _gen_nfc_icon_png(size: int = 96) -> bytes:
             if arc or chip:
                 row.extend((255, 255, 255, 255))
             else:
-                row.extend((13, 148, 136, 255))
+                row.extend((255, 130, 0, 255))  # Flipper Zero signature orange
         rows.append(bytes(row))
     raw = b"".join(rows)
 
@@ -951,11 +1711,15 @@ def build_nfc_apk(compile_fn: Callable) -> str:
         "F50YNfc",
         os.path.join("com", "f50y", "nfc"),
         NFC_MANIFEST,
-        {"NfcActivity.java": NFC_ACTIVITY_JAVA},
+        {
+            "NfcActivity.java": NFC_ACTIVITY_JAVA,
+            "NfcBtService.java": NFC_BT_SERVICE_JAVA,
+            "BootReceiver.java": BOOT_RECEIVER_JAVA,
+        },
         res_files=res,
     )
 
 
 if __name__ == "__main__":
     import f50y_android_apps as apps_builder
-    build_nfc_apk(apps_builder.compile_apk)
+    print(build_nfc_apk(apps_builder.compile_apk))

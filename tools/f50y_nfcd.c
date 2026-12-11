@@ -38,7 +38,7 @@ static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
 static volatile int g_hal_open = 0;
 static volatile int g_hal_opened = 0;
 static volatile int g_hal_inited = 0;
-static volatile int g_mode = 0; /* 0=IDLE, 1=RX, 2=TX, 3=WRITE */
+static volatile int g_mode = 0; /* 0=IDLE, 1=RX, 2=TX, 3=WRITE, 4=DETECT, 5=CLONE_UID, 6=APDU */
 static volatile int g_stop_req = 0;
 static volatile int g_client_fd = -1;
 
@@ -60,9 +60,13 @@ static int g_tx_uid_len = 0;
 static uint8_t g_tx_ndef[1024];
 static int g_tx_ndef_len = 0;
 
-/* Pending WRITE state */
+/* Pending WRITE / CLONE / APDU state */
 static uint8_t g_wr_ndef[1024];
 static int g_wr_ndef_len = 0;
+static uint8_t g_clone_uid[10];
+static int g_clone_uid_len = 0;
+static uint8_t g_apdu_cmd[260];
+static int g_apdu_cmd_len = 0;
 
 static void send_event_line(const char *line) {
     pthread_mutex_lock(&g_mtx);
@@ -349,33 +353,60 @@ static void handle_rx_tag(const NciPkt *act) {
             int sl = (3 + uid_len < tlen) ? tp[3 + uid_len] : 0;
             if (sl > 0 && 4 + uid_len < tlen) sak = tp[4 + uid_len];
         }
-        if (proto == 0x02) tech_str = "Type2(NTAG/UL)";
-        else if (proto == 0x04) tech_str = "ISO-DEP(T4T)";
-        else if (proto == 0x80) tech_str = "MIFARE";
-        else if (proto == 0x01) tech_str = "Type1(Topaz)";
+        if (proto == 0x02) tech_str = "NTAG/Ultralight";
+        else if (proto == 0x04) tech_str = "ISO-DEP (T4T)";
+        else if (proto == 0x80) {
+            if (sak == 0x08) tech_str = "MIFARE Classic 1K";
+            else if (sak == 0x18) tech_str = "MIFARE Classic 4K";
+            else if (sak == 0x09) tech_str = "MIFARE Mini";
+            else tech_str = "MIFARE Classic";
+        }
+        else if (proto == 0x01) tech_str = "Type1 (Topaz)";
         else tech_str = "TypeA";
     } else if (mode == 0x01 && tlen >= 5) { /* Poll B */
         uid_len = 4; memcpy(uid, tp + 1, 4);
-        tech_str = "TypeB";
+        tech_str = "ISO14443-B";
     } else if (mode == 0x02 && tlen >= 10) { /* Poll F */
         uid_len = 8; memcpy(uid, tp + 2, 8);
-        tech_str = "FeliCa(T3T)";
+        tech_str = "FeliCa (T3T)";
+    }
+
+    char ats_hex[128] = "";
+    int act_off = 10 + tlen;
+    if (act_off + 4 < act->len && proto == 0x04) {
+        int alen = act->data[act_off + 3];
+        if (alen > 0 && act_off + 4 + alen <= act->len && alen < 60) {
+            bytes_to_hex(act->data + act_off + 4, alen, ats_hex, sizeof(ats_hex));
+        }
     }
 
     uint8_t pages[256][4];
     int page_cnt = 0;
     uint8_t ndef_buf[1024];
     int ndef_len = 0;
+    char app_hint[64] = "";
 
     if (proto == 0x02 && intf == 0x01) {
-        /* Read T2T pages 0..44 in 4-page blocks via READ 0x30 */
-        for (int pg = 0; pg < 48 && !g_stop_req; pg += 4) {
+        int max_pg = 48;
+        uint8_t gv[1] = {0x60};
+        uint8_t gvrx[16];
+        int gvrn = transceive_data(gv, 1, gvrx, sizeof(gvrx), 200);
+        if (gvrn >= 8 && gvrx[2] == 0x04) {
+            uint8_t sz = gvrx[6];
+            if (sz == 0x0F) { max_pg = 45; tech_str = "NTAG213"; }
+            else if (sz == 0x11) { max_pg = 135; tech_str = "NTAG215"; }
+            else if (sz == 0x13) { max_pg = 231; tech_str = "NTAG216"; }
+            else if (sz == 0x0B || sz == 0x0E) { max_pg = 41; tech_str = "Ultralight EV1"; }
+        }
+        for (int pg = 0; pg < max_pg && !g_stop_req; pg += 4) {
             uint8_t cmd[2] = {0x30, (uint8_t)pg};
             uint8_t rx[32];
-            int rn = transceive_data(cmd, 2, rx, sizeof(rx), 250);
+            int rn = transceive_data(cmd, 2, rx, sizeof(rx), 220);
             if (rn < 16) break;
             if (rn >= 17 && rx[16] != 0x00) break;
-            for (int k = 0; k < 4 && page_cnt < 256; k++) {
+            int take = max_pg - pg;
+            if (take > 4) take = 4;
+            for (int k = 0; k < take && page_cnt < 256; k++) {
                 memcpy(pages[page_cnt++], rx + k * 4, 4);
             }
         }
@@ -442,26 +473,42 @@ static void handle_rx_tag(const NciPkt *act) {
                 }
             }
         }
+        if (ndef_len == 0 && !g_stop_req) {
+            uint8_t ppse[] = {0x00,0xA4,0x04,0x00,0x0E,0x32,0x50,0x41,0x59,0x2E,0x53,0x59,0x53,0x2E,0x44,0x44,0x46,0x30,0x31,0x00};
+            rn = transceive_data(ppse, sizeof(ppse), rx, sizeof(rx), 300);
+            if (rn >= 4 && rx[rn-2] == 0x90 && rx[rn-1] == 0x00) {
+                tech_str = "EMV / SmartCard";
+                snprintf(app_hint, sizeof(app_hint), "PPSE Applet Detected");
+                for (int k = 0; k + 5 < rn - 2; k++) {
+                    if (rx[k] == 0xA0 && rx[k+1] == 0x00 && rx[k+2] == 0x00) {
+                        if (rx[k+3] == 0x00 && rx[k+4] == 0x03) { snprintf(app_hint, sizeof(app_hint), "EMV Visa"); break; }
+                        if (rx[k+3] == 0x00 && rx[k+4] == 0x04) { snprintf(app_hint, sizeof(app_hint), "EMV Mastercard"); break; }
+                        if (rx[k+3] == 0x05 && rx[k+4] == 0x24) { snprintf(app_hint, sizeof(app_hint), "EMV RuPay"); break; }
+                        if (rx[k+3] == 0x00 && rx[k+4] == 0x65) { snprintf(app_hint, sizeof(app_hint), "EMV JCB"); break; }
+                    }
+                }
+            }
+        }
     }
 
-    char uid_hex[32], atqa_hex[8], ndef_hex[2050], ndef_txt[320], pages_hex[512];
+    char uid_hex[32], atqa_hex[8], ndef_hex[2050], ndef_txt[320], pages_hex[4096];
     bytes_to_hex(uid, uid_len, uid_hex, sizeof(uid_hex));
     bytes_to_hex(atqa, 2, atqa_hex, sizeof(atqa_hex));
     bytes_to_hex(ndef_buf, ndef_len, ndef_hex, sizeof(ndef_hex));
     decode_ndef_summary(ndef_buf, ndef_len, ndef_txt, sizeof(ndef_txt));
     pages_hex[0] = '\0';
     int pp = 0;
-    for (int i = 0; i < page_cnt && i < 48 && pp + 10 < (int)sizeof(pages_hex); i++) {
+    for (int i = 0; i < page_cnt && i < 256 && pp + 10 < (int)sizeof(pages_hex); i++) {
         if (i > 0) pages_hex[pp++] = ',';
         pp += snprintf(pages_hex + pp, sizeof(pages_hex) - pp, "%02X%02X%02X%02X",
                        pages[i][0], pages[i][1], pages[i][2], pages[i][3]);
     }
     pages_hex[pp] = '\0';
 
-    char ev[3200];
+    char ev[8192];
     snprintf(ev, sizeof(ev),
-             "TAG|{\"uid\":\"%s\",\"atqa\":\"%s\",\"sak\":\"%02X\",\"tech\":\"%s\",\"proto\":%u,\"pages\":%d,\"ndef_text\":\"%s\",\"ndef_hex\":\"%s\",\"pages_hex\":\"%s\"}",
-             uid_hex, atqa_hex, sak, tech_str, proto, page_cnt, ndef_txt, ndef_hex, pages_hex);
+             "TAG|{\"uid\":\"%s\",\"atqa\":\"%s\",\"sak\":\"%02X\",\"ats\":\"%s\",\"tech\":\"%s\",\"app_hint\":\"%s\",\"proto\":%u,\"pages\":%d,\"ndef_text\":\"%s\",\"ndef_hex\":\"%s\",\"pages_hex\":\"%s\"}",
+             uid_hex, atqa_hex, sak, ats_hex, tech_str, app_hint, proto, page_cnt, ndef_txt, ndef_hex, pages_hex);
     send_event_line(ev);
 }
 
@@ -523,6 +570,11 @@ static void handle_tx_listen_session(void) {
                     }
                 }
             } else {
+                char ahex[128];
+                bytes_to_hex(apdu, alen > 60 ? 60 : alen, ahex, sizeof(ahex));
+                char msg[192];
+                snprintf(msg, sizeof(msg), "TX_HIT|Reader APDU (%dB): %s", alen, ahex);
+                send_event_line(msg);
                 rsp[rlen++] = 0x6D; rsp[rlen++] = 0x00;
             }
             uint8_t out[265];
@@ -573,6 +625,83 @@ static void handle_write_tag(const NciPkt *act) {
     send_event_line(msg);
 }
 
+static void handle_detect_reader_session(void) {
+    send_event_line("READER_HIT|External NFC Reader Detected!");
+    while (!g_stop_req && g_mode == 4) {
+        NciPkt p;
+        if (!pop_pkt(&p, 150)) continue;
+        if (p.len >= 3 && p.data[0] == 0x61 && p.data[1] == 0x06) break;
+        if (p.len >= 4 && p.data[0] == 0x00 && p.data[1] == 0x00) {
+            int alen = p.data[2];
+            if (alen > p.len - 3) alen = p.len - 3;
+            char ahex[256];
+            bytes_to_hex(p.data + 3, alen > 120 ? 120 : alen, ahex, sizeof(ahex));
+            char msg[320];
+            snprintf(msg, sizeof(msg), "READER_HIT|APDU %dB: %s", alen, ahex);
+            send_event_line(msg);
+            uint8_t rsp[5] = {0x00, 0x00, 0x02, 0x6A, 0x82};
+            fn_write(sizeof(rsp), rsp);
+        }
+    }
+}
+
+static void handle_clone_uid_tag(const NciPkt *act) {
+    if (act->len < 10 || g_clone_uid_len < 4) {
+        send_event_line("WRITE_ERR|Invalid clone UID length (need 4 or 7 bytes)");
+        return;
+    }
+    uint8_t intf = act->data[4];
+    uint8_t proto = act->data[5];
+    uint8_t rx[32];
+    if (proto == 0x02 && intf == 0x01) {
+        if (g_clone_uid_len == 4) {
+            uint8_t bcc0 = g_clone_uid[0] ^ g_clone_uid[1] ^ g_clone_uid[2] ^ g_clone_uid[3];
+            uint8_t p0[6] = {0xA2, 0x00, g_clone_uid[0], g_clone_uid[1], g_clone_uid[2], bcc0};
+            int rn = transceive_data(p0, 6, rx, sizeof(rx), 300);
+            if (rn < 1 || (rx[0] != 0x0A && rx[0] != 0x00)) {
+                send_event_line("WRITE_ERR|UID Page 0 write locked (requires Magic/Unlocked Type2 tag)");
+                return;
+            }
+            send_event_line("WRITE_OK|Cloned 4B UID onto Magic Type-2 Page 0!");
+        } else {
+            uint8_t bcc0 = 0x88 ^ g_clone_uid[0] ^ g_clone_uid[1] ^ g_clone_uid[2];
+            uint8_t bcc1 = g_clone_uid[3] ^ g_clone_uid[4] ^ g_clone_uid[5] ^ g_clone_uid[6];
+            uint8_t p0[6] = {0xA2, 0x00, g_clone_uid[0], g_clone_uid[1], g_clone_uid[2], bcc0};
+            uint8_t p1[6] = {0xA2, 0x01, g_clone_uid[3], g_clone_uid[4], g_clone_uid[5], g_clone_uid[6]};
+            uint8_t p2[6] = {0xA2, 0x02, bcc1, 0x48, 0x00, 0x00};
+            int r0 = transceive_data(p0, 6, rx, sizeof(rx), 300);
+            int r1 = (r0 >= 1) ? transceive_data(p1, 6, rx, sizeof(rx), 300) : -1;
+            int r2 = (r1 >= 1) ? transceive_data(p2, 6, rx, sizeof(rx), 300) : -1;
+            if (r0 < 1 || r1 < 1 || r2 < 1 || (rx[0] != 0x0A && rx[0] != 0x00)) {
+                send_event_line("WRITE_ERR|7B UID pages write locked (requires Magic/Unlocked Type2 tag)");
+                return;
+            }
+            send_event_line("WRITE_OK|Cloned 7B UID onto Magic Type-2 Pages 0-2!");
+        }
+        return;
+    }
+    send_event_line("WRITE_ERR|Hold a writable Gen2/Magic Type-2 UID card on back");
+}
+
+static void handle_raw_apdu_tag(const NciPkt *act) {
+    (void)act;
+    if (g_apdu_cmd_len <= 0) {
+        send_event_line("WRITE_ERR|Empty APDU command");
+        return;
+    }
+    uint8_t rx[260];
+    int rn = transceive_data(g_apdu_cmd, g_apdu_cmd_len, rx, sizeof(rx), 500);
+    if (rn <= 0) {
+        send_event_line("APDU_RSP|NO_RESPONSE (timeout or unsupported)");
+        return;
+    }
+    char rhex[540];
+    bytes_to_hex(rx, rn > 250 ? 250 : rn, rhex, sizeof(rhex));
+    char msg[600];
+    snprintf(msg, sizeof(msg), "APDU_RSP|%s", rhex);
+    send_event_line(msg);
+}
+
 static void *rf_worker(void *arg) {
     (void)arg;
     char err[128] = "";
@@ -586,7 +715,7 @@ static void *rf_worker(void *arg) {
     }
     if (g_stop_req) goto done;
 
-    if (g_mode == 1 || g_mode == 3) {
+    if (g_mode == 1 || g_mode == 3 || g_mode == 5 || g_mode == 6) {
         uint8_t map_rx[] = {
             0x21, 0x00, 16, 5,
             0x01, 0x01, 0x01,
@@ -601,22 +730,27 @@ static void *rf_worker(void *arg) {
             send_event_line("ERR|RF discovery start failed");
             goto done;
         }
-        send_event_line(g_mode == 1 ? "STATE|RX_POLLING" : "STATE|WRITE_WAIT");
+        if (g_mode == 1) send_event_line("STATE|RX_POLLING");
+        else if (g_mode == 3) send_event_line("STATE|WRITE_WAIT");
+        else if (g_mode == 5) send_event_line("STATE|CLONE_WAIT");
+        else send_event_line("STATE|APDU_WAIT");
 
-        while (!g_stop_req && (g_mode == 1 || g_mode == 3)) {
+        while (!g_stop_req && (g_mode == 1 || g_mode == 3 || g_mode == 5 || g_mode == 6)) {
             NciPkt p;
             if (!pop_pkt(&p, 200)) continue;
             if (p.len >= 6 && p.data[0] == 0x61 && p.data[1] == 0x05) {
                 if (g_mode == 1) handle_rx_tag(&p);
-                else handle_write_tag(&p);
+                else if (g_mode == 3) handle_write_tag(&p);
+                else if (g_mode == 5) handle_clone_uid_tag(&p);
+                else handle_raw_apdu_tag(&p);
                 /* Restart discovery for next tag tap */
                 uint8_t deact_disc[] = {0x21, 0x06, 0x01, 0x03};
                 nci_cmd(deact_disc, sizeof(deact_disc), NULL, 0x01, 0x06);
                 clear_rx_queue();
-                if (g_mode == 3) break;
+                if (g_mode != 1) break;
             }
         }
-    } else if (g_mode == 2) {
+    } else if (g_mode == 2 || g_mode == 4) {
         int ulen = (g_tx_uid_len == 7 || g_tx_uid_len == 4) ? g_tx_uid_len : 4;
         uint8_t uid[7] = {0x04, 0xF5, 0x0A, 0x01, 0x22, 0x33, 0x44};
         if (g_tx_uid_len == 4 || g_tx_uid_len == 7) memcpy(uid, g_tx_uid, g_tx_uid_len);
@@ -651,14 +785,19 @@ static void *rf_worker(void *arg) {
         char uhex[20];
         bytes_to_hex(uid, ulen, uhex, sizeof(uhex));
         char st[128];
-        snprintf(st, sizeof(st), "STATE|TX_EMULATE UID=%s SAK=%02X", uhex, g_tx_sak);
-        send_event_line(st);
+        if (g_mode == 4) {
+            send_event_line("STATE|DETECT_LISTEN");
+        } else {
+            snprintf(st, sizeof(st), "STATE|TX_EMULATE UID=%s SAK=%02X", uhex, g_tx_sak);
+            send_event_line(st);
+        }
 
-        while (!g_stop_req && g_mode == 2) {
+        while (!g_stop_req && (g_mode == 2 || g_mode == 4)) {
             NciPkt p;
             if (!pop_pkt(&p, 200)) continue;
             if (p.len >= 6 && p.data[0] == 0x61 && p.data[1] == 0x05) {
-                handle_tx_listen_session();
+                if (g_mode == 4) handle_detect_reader_session();
+                else handle_tx_listen_session();
             }
         }
     }
@@ -745,6 +884,23 @@ int main(int argc, char **argv) {
                 stop_worker();
                 g_wr_ndef_len = hex_to_bytes(line + 12, g_wr_ndef, sizeof(g_wr_ndef));
                 g_mode = 3; g_stop_req = 0;
+                pthread_create(&g_worker, NULL, rf_worker, NULL);
+                g_worker_active = 1;
+            } else if (strcmp(line, "DETECT_START") == 0) {
+                stop_worker();
+                g_mode = 4; g_stop_req = 0;
+                pthread_create(&g_worker, NULL, rf_worker, NULL);
+                g_worker_active = 1;
+            } else if (strncmp(line, "CLONE_UID ", 10) == 0) {
+                stop_worker();
+                g_clone_uid_len = hex_to_bytes(line + 10, g_clone_uid, sizeof(g_clone_uid));
+                g_mode = 5; g_stop_req = 0;
+                pthread_create(&g_worker, NULL, rf_worker, NULL);
+                g_worker_active = 1;
+            } else if (strncmp(line, "APDU_START ", 11) == 0) {
+                stop_worker();
+                g_apdu_cmd_len = hex_to_bytes(line + 11, g_apdu_cmd, sizeof(g_apdu_cmd));
+                g_mode = 6; g_stop_req = 0;
                 pthread_create(&g_worker, NULL, rf_worker, NULL);
                 g_worker_active = 1;
             }

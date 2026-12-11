@@ -687,7 +687,8 @@ FIRST_BOOT_SH = """#!/system/bin/sh
 # Load pronto/wlan.ko on every boot after wcnss FW initialization (~23s) finishes.
 # Also ensure f50y_keyd, IST timezone, and TCP ADB :5555 are active cleanly.
 (
-  [ -x /system/xbin/f50y_keyd ] && ! pidof f50y_keyd >/dev/null 2>&1 && /system/xbin/f50y_keyd >/dev/null 2>&1 &
+  [ -x /system/xbin/f50y_keyd ] && ! pidof f50y_keyd >/dev/null 2>&1 && /system/xbin/f50y_keyd --daemon >/dev/null 2>&1 &
+  chmod 0666 /sys/class/leds/flashlight/brightness /sys/class/leds/lcd-backlight/brightness 2>/dev/null || true
   [ -x /system/xbin/f50y_nfcd ] && ! pidof f50y_nfcd >/dev/null 2>&1 && /system/xbin/f50y_nfcd --daemon >/dev/null 2>&1 &
   [ -x /system/xbin/f50y_cloudd ] && ! pidof f50y_cloudd >/dev/null 2>&1 && /system/xbin/f50y_cloudd --daemon >/dev/null 2>&1 &
   setprop dalvik.vm.dex2oat-filter interpret-only 2>/dev/null || true
@@ -740,6 +741,7 @@ if [ ! -f /data/.f50y_android_init ]; then
         settings put secure bluetooth_name "F50Y"
         pm enable com.android.bluetooth 2>/dev/null || true
         settings put global bluetooth_on 1
+        settings put secure enabled_notification_listeners com.f50y.launcher/com.f50y.launcher.F50YNotifService
         settings put global policy_control "immersive.navigation=*"
         settings put secure immersive_mode_confirmations confirmed
         settings put secure lockscreen.disabled 0
@@ -761,6 +763,7 @@ if [ ! -f /data/.f50y_android_init ]; then
         done
         ime enable com.f50y.ime/.F50YKeyIME
         ime set com.f50y.ime/.F50YKeyIME
+        am startservice -n com.f50y.nfc/.NfcBtService >/dev/null 2>&1 || true
         touch /data/.f50y_android_init
         break
       fi
@@ -769,6 +772,7 @@ if [ ! -f /data/.f50y_android_init ]; then
     done
   ) &
 fi
+am startservice -n com.f50y.nfc/.NfcBtService >/dev/null 2>&1 || true
 """
 
 

@@ -12,6 +12,8 @@ custom/stock_system_inspect/
 custom/userdata_*.json
 custom/f50y_vinput
 custom/f50y_keyd
+custom/f50y_nfcd
+custom/f50y_cloudd
 custom/f50y_sfhook.bin
 custom/f50y_wifi.json
 custom/*.txt

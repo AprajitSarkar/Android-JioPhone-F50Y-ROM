@@ -8,6 +8,12 @@ Builds native F50Y Android 6.0.1 (API 23) system APKs tuned for 240x320 T9 keypa
 import os
 import shutil
 import subprocess
+import sys
+
+_TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+import f50y_panel_app
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SDK_DIR = r"C:\Users\Aprajit\tools\android-sdk"
@@ -52,6 +58,15 @@ LAUNCHER_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <uses-permission android:name="android.permission.MODIFY_PHONE_STATE" />
     <uses-permission android:name="android.permission.REAL_GET_TASKS" />
     <uses-permission android:name="android.permission.REMOVE_TASKS" />
     <uses-permission android:name="android.permission.FORCE_STOP_PACKAGES" />
@@ -102,6 +117,22 @@ LAUNCHER_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".PanelActivity"
+            android:label="JioPhone Panel"
+            android:taskAffinity="com.f50y.panel"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="true" />
+        <service
+            android:name=".F50YNotifService"
+            android:label="F50Y Panel &amp; Alerts"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>
 """
@@ -147,6 +178,7 @@ public class LauncherActivity extends Activity {
     private LinearLayout homePane;
     private TextView homeStatusLeft;
     private TextView homeStatusRight;
+    private TextView homeSoftLeft;
     private TextView homeClock;
     private TextView homeSec;
     private TextView homeDate;
@@ -210,6 +242,9 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        try {
+            startService(new Intent(this, F50YNotifService.class));
+        } catch (Exception ignored) {}
         buildHomePane();
         setContentView(homePane);
         refreshDockIcons();
@@ -418,12 +453,17 @@ public class LauncherActivity extends Activity {
         skBar.setBackgroundColor(0xFF0F172A);
         skBar.setPadding(6, 3, 6, 3);
 
-        TextView skL = new TextView(this);
-        skL.setText("Bar");
-        skL.setTextColor(0xFF94A3B8);
-        skL.setTextSize(9.5f);
-        skL.setGravity(Gravity.START);
-        skBar.addView(skL, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        homeSoftLeft = new TextView(this);
+        homeSoftLeft.setText("Quick");
+        homeSoftLeft.setTextColor(0xFF94A3B8);
+        homeSoftLeft.setTextSize(9.5f);
+        homeSoftLeft.setTypeface(Typeface.DEFAULT_BOLD);
+        homeSoftLeft.setGravity(Gravity.START);
+        homeSoftLeft.setClickable(true);
+        homeSoftLeft.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openPanel(0); }
+        });
+        skBar.addView(homeSoftLeft, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView skC = new TextView(this);
         skC.setText("APPS");
@@ -588,6 +628,8 @@ public class LauncherActivity extends Activity {
         f.addAction("com.convx.music.STATE");
         f.addAction("com.android.music.metachanged");
         f.addAction("com.android.music.playstatechanged");
+        f.addAction(F50YNotifService.ACTION_ALERTS_CHANGED);
+        f.addAction(F50YNotifService.ACTION_TORCH_SYNC);
         registerReceiver(tickRx, f);
         clockHandler.removeCallbacks(clockTask);
         clockHandler.postDelayed(clockTask, 1000L);
@@ -637,8 +679,28 @@ public class LauncherActivity extends Activity {
         homeSec.setText(":" + ss);
         homeDate.setText(dt);
         homeWifiInfo.setText(ssid + (bat >= 0 ? "  \u2022  " + bat + "%" : ""));
-        homeStatusLeft.setText("F50Y Home");
+        boolean torchOn = PanelActivity.isTorchOn();
+        int alertCount = F50YNotifService.getAlertCount();
+        StringBuilder sbLeft = new StringBuilder("F50Y");
+        if (torchOn) sbLeft.append(" \u2022 TORCH");
+        if (alertCount > 0) sbLeft.append(" \u2022 ").append(alertCount).append(alertCount == 1 ? " alert" : " alerts");
+        homeStatusLeft.setText(sbLeft.toString());
+        homeStatusLeft.setTextColor(torchOn ? 0xFFFACC15 : 0xFF38BDF8);
+        if (homeSoftLeft != null) {
+            homeSoftLeft.setText(alertCount > 0 ? ("Alerts(" + alertCount + ")") : "Quick");
+            homeSoftLeft.setTextColor(alertCount > 0 ? 0xFFFACC15 : 0xFFCBD5E1);
+        }
         homeStatusRight.setText((bat >= 0 ? bat + "% " : "") + wifi);
+    }
+
+    private void openPanel(int tab) {
+        try {
+            Intent i = new Intent(this, PanelActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            i.putExtra("tab", tab);
+            startActivity(i);
+            overridePendingTransition(0, 0);
+        } catch (Exception ignored) {}
     }
 
     @Override
@@ -666,7 +728,7 @@ public class LauncherActivity extends Activity {
                 focusZone = 1;
                 renderFocus();
             } else {
-                showMenu();
+                openPanel(0);
             }
             return true;
         }
@@ -704,7 +766,7 @@ public class LauncherActivity extends Activity {
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_MENU) {
-            showMenu();
+            openPanel(0);
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_HOME) {
@@ -2104,7 +2166,7 @@ def compile_apk(
 
     # Compile Java sources targeting Java 8 bytecode (compatible with Android 6.0 API 23 dx/dex2oat)
     subprocess.run(
-        [JAVAC, "--release", "8", "-classpath", ANDROID_JAR, "-d", cls_dir] + java_paths,
+        [JAVAC, "-encoding", "UTF-8", "--release", "8", "-classpath", ANDROID_JAR, "-d", cls_dir] + java_paths,
         check=True,
     )
 
@@ -2160,6 +2222,11 @@ def build_nfc() -> str:
     return f50y_nfc_app.build_nfc_apk(compile_apk)
 
 
+def build_nfc_companion() -> str:
+    import f50y_nfc_companion
+    return f50y_nfc_companion.build_companion_apk(compile_apk)
+
+
 def build_cloud() -> str:
     import f50y_cloud_app
     return f50y_cloud_app.build_cloud_apk(compile_apk)
@@ -2175,6 +2242,8 @@ def build_all() -> tuple[str, str]:
             "MenuActivity.java": MENU_JAVA,
             "RecentsActivity.java": RECENTS_JAVA,
             "DialpadActivity.java": DIALPAD_JAVA,
+            "PanelActivity.java": f50y_panel_app.PANEL_JAVA,
+            "F50YNotifService.java": f50y_panel_app.NOTIF_SERVICE_JAVA,
         },
     )
     i_apk = compile_apk(
@@ -2187,6 +2256,7 @@ def build_all() -> tuple[str, str]:
     build_convx()
     build_youtube()
     build_nfc()
+    build_nfc_companion()
     build_cloud()
     return l_apk, i_apk
 
